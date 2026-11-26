@@ -22,7 +22,8 @@ Params, as ``step_call`` passes them:
   walking into a gate.
 
 Every move walks (``walking.walk_clients``), and only before boarding: once a player is
-aboard the ride is carrying it, and nothing here moves it again. A walk that fails ends that
+aboard the ride is carrying it, and nothing here moves it again. Skipping is ``ride_skip``'s,
+where a ride into an instance lets one player go first. A walk that fails ends that
 player's boarding, logged with where it ended, and is never retried the same way. A ride that
 stays in ``from_zone`` has no loading screen to say it was boarded, so a player counts as
 aboard once, within the Safety Delay of pressing X, it has been moved
@@ -37,16 +38,15 @@ import math
 from bartleby.runtime.clients import game_keys
 from bartleby.runtime.game.key_bindings import GameAction
 from bartleby.runtime.timing import (
-    LOADING_SCREEN_TIMEOUT,
     MAX_RETRIES,
     POLL_INTERVAL,
-    RIDE_TIMEOUT,
     TRIGGER_TIMEOUT,
     ZONE_CHANGE_TIMEOUT,
 )
 from wizwalker import XYZ
 
 from bartlebot.nodes import node_helpers, walking
+from bartlebot.nodes.zone_entry import ride_skip
 
 BOARD_OBJECT = "object"
 BOARD_WALK = "walk"
@@ -64,11 +64,6 @@ async def _on_its_way(client, ride_zone: str, to_zone: str) -> bool:
 
 async def _no_prompt(client) -> bool:
     return not await client.is_in_npc_range()
-
-
-async def _press_x_if_prompted(client) -> None:
-    if await client.is_in_npc_range():
-        await game_keys.press(client, GameAction.INTERACT, 0.1)
 
 
 async def _carried_away(client, stood: XYZ) -> bool:
@@ -144,7 +139,7 @@ async def _board(
         seen = await node_helpers.poll_each_until_seen(
             [client],
             check_fn=lambda _c: aboard(),
-            action_fn=node_helpers.skip_while_loading(_press_x_if_prompted),
+            action_fn=node_helpers.skip_while_loading(ride_skip.press_x_if_prompted),
             # A loading screen can be slow to start; a boat moves the player within moments, or not at all.
             timeout=TRIGGER_TIMEOUT if ride_zone else safety_delay,
             poll_interval=POLL_INTERVAL,
@@ -152,36 +147,6 @@ async def _board(
         if seen:
             return True
     return await committed()
-
-
-async def _skip(machine, client, number: int, ride_zone: str, to_zone: str, safety_delay: float) -> bool:
-    """Press X on the skip prompt until the player is on its way to to_zone. Moves nothing.
-
-    Returns False if the player is still on the ride after RIDE_TIMEOUT.
-    """
-    # A ride with its own zone starts with a loading screen into it, and that one is not the
-    # way out: let it clear before a loading screen can count as leaving.
-    await node_helpers.poll_until(lambda: node_helpers.none_loading([client]), LOADING_SCREEN_TIMEOUT, POLL_INTERVAL)
-
-    async def leaving() -> bool:
-        return await client.is_loading() or node_helpers.zone_matches(await client.zone_name(), to_zone)
-
-    async def prompted_or_leaving() -> bool:
-        return await client.is_in_npc_range() or await leaving()
-
-    if not await node_helpers.poll_until(prompted_or_leaving, safety_delay, POLL_INTERVAL):
-        machine.log(
-            f"Player {number}: no skip prompt within the Safety Delay; still watching for it until the ride ends",
-            logging.DEBUG,
-        )
-    seen = await node_helpers.poll_each_until_seen(
-        [client],
-        check_fn=lambda _c: leaving(),
-        action_fn=node_helpers.skip_while_loading(_press_x_if_prompted),
-        timeout=RIDE_TIMEOUT,
-        poll_interval=POLL_INTERVAL,
-    )
-    return bool(seen)
 
 
 async def run(machine, clients: list, params: dict) -> str:
@@ -195,8 +160,10 @@ async def run(machine, clients: list, params: dict) -> str:
          then either wait for the gate to load the ride zone, or wait for the prompt and press
          X until the client is aboard. Retry from reset_xyz up to MAX_RETRIES when it is set.
          Fail only if no client boarded; the rest are left to the arrival check.
-      3. Skip, per client and in parallel: once any boarding load has cleared, press X whenever
-         the prompt shows until the client is loading or in to_zone, for up to RIDE_TIMEOUT.
+      3. Skip, per client: once any boarding load has cleared, press X whenever the prompt
+         shows until the client is loading or in to_zone, for up to RIDE_TIMEOUT. All in
+         parallel, except on a ride into an instance, where one client skips and loads in
+         before the rest (``ride_skip.skip``).
       4. Wait for loading screens to clear, then for every client to arrive in to_zone, with
          teleport-to-player recovery for stragglers.
     """
@@ -252,13 +219,7 @@ async def run(machine, clients: list, params: dict) -> str:
         machine.log(f"Player(s) {stuck} could not board; continuing to the arrival check", logging.INFO)
 
     # 3. Skip.
-    skipped = await asyncio.gather(*[_skip(machine, c, n, ride_zone, to_zone, safety_delay) for n, c in riders])
-    if not all(skipped):
-        still = [n for (n, _), ok in zip(riders, skipped) if not ok]
-        machine.log(
-            f"Player(s) {still} still on the ride after {RIDE_TIMEOUT:.0f}s; continuing to the arrival check",
-            logging.INFO,
-        )
+    await ride_skip.skip(machine, riders, ride_zone, to_zone, safety_delay)
 
     # 4. Arrive.
     await node_helpers.poll_until(lambda: node_helpers.none_loading(clients), None, POLL_INTERVAL)

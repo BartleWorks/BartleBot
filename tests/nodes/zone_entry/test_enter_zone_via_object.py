@@ -4,6 +4,7 @@ import itertools
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from wizwalker import Keycode
 
 import bartlebot.nodes.zone_entry.enter_zone_via_object as itz
@@ -500,3 +501,34 @@ async def test_a_prompt_that_will_not_clear_at_reset_fails_before_any_keypress()
     assert result == "FAILURE"
     client.send_key.assert_not_called()
     assert [call.args[0].x for call in client.walk_to.call_args_list] == [1.0]
+
+
+@pytest.mark.parametrize(
+    "flight", ["Marleybone/MB_Station/MB_FlightToIronworks", "Marleybone/MB_Station/MB_FlightFromHydePark"]
+)
+async def test_an_airship_flight_is_skipped_without_walking(flight):
+    """Its prompt shows everywhere, so a wait for it to clear at Reset XYZ could never end."""
+    clients = [FakeClient(), FakeClient()]
+    pressed: list[int] = []
+
+    def _on_the_flight(number, client):
+        zone = [flight]
+        client.zone_name.side_effect = lambda: zone[0]
+        client.is_in_npc_range.side_effect = lambda: zone[0] == flight
+
+        def _key(key, delay):
+            pressed.append(number)
+            zone[0] = _TO_ZONE
+
+        client.send_key.side_effect = _key
+
+    for number, client in enumerate(clients, 1):
+        _on_the_flight(number, client)
+
+    with patch.object(itz, "POLL_INTERVAL", 0), patch.object(itz.ride_skip, "POLL_INTERVAL", 0):
+        result = await itz.run(FakeMachine(), clients, {**_PARAMS, "from_zone": flight, "sequential": True})
+
+    assert result == "SUCCESS"
+    assert sorted(pressed) == [1, 2]
+    for client in clients:
+        client.walk_to.assert_not_called()

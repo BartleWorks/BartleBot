@@ -2,6 +2,7 @@
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from bartleby.runtime.movement.walk import WalkEnd
 from wizwalker import XYZ, Keycode
 
@@ -266,3 +267,33 @@ async def test_a_player_standing_off_board_xyz_is_not_aboard_until_the_boat_move
 
     # Never counted aboard, so every try walked to Board XYZ again.
     assert [call.args[0].x for call in rider.walk_to.call_args_list].count(_BOARD["x"]) == ride.MAX_RETRIES
+
+
+@pytest.mark.parametrize(
+    ("flight", "one_first"),
+    [
+        ("Marleybone/MB_Station/MB_FlightToIronworks", True),
+        ("Marleybone/MB_Station/MB_FlightToCourt", False),
+        ("Marleybone/MB_Station/MB_FlightFromHydePark", False),
+    ],
+)
+async def test_only_a_flight_into_an_instance_lands_one_player_before_the_rest_skip(flight, one_first):
+    riders = [_Rider(board="walk", ride_zone=flight) for _ in range(3)]
+    landed_at_press: list[bool] = []
+
+    def _watch(rider):
+        press = rider.send_key.side_effect
+
+        async def _key(key, delay):
+            if rider is not riders[0]:
+                landed_at_press.append(riders[0].where == _TO)
+            await press(key, delay)
+
+        rider.send_key.side_effect = _key
+
+    for rider in riders:
+        _watch(rider)
+
+    assert await _run(riders, _params(board="walk", ride_zone=flight)) == "SUCCESS"
+
+    assert landed_at_press == [one_first, one_first]

@@ -136,6 +136,8 @@ The bot stops after 10 consecutive failures on this node.
 
 Turn on Sequential Interaction when the object serves one player at a time. The sign is that one player interacts and the others' X presses sometimes do nothing. It adds about one interaction's time per extra player. Zone teleporters are the usual case.
 
+To skip an airship flight between Digmoore Station and Hyde Park, Chelsea Court or the Ironworks, set From Zone to the flight's zone. The skip prompt shows wherever players stand there, so the node doesn't walk anyone, and ignores Interact XYZ, Reset XYZ and Sequential Interaction. On the flight to the Ironworks one player skips first, and the rest skip together once that player has loaded into To Zone, which keeps everyone in the same instance. On the others everyone skips at once.
+
 If only some players arrive, the others teleport to one who did before the node fails. This needs every player on the others' friends lists.
 
 ## Open Skeleton Key Door { #open-skeleton-key-door }
