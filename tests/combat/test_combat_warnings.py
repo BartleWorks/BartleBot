@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerAssignment, PlayerCombatStrategy
+from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerAssignment, PlayerCombatStrategy, one_at_a_time
 
 from bartlebot.bot.schema import BotConfig, StateModel
 from bartlebot.combat.bot_strategy_models import BotCombatStrategy, FightRef, StateAssignment
@@ -865,7 +865,7 @@ def test_a_link_to_a_retired_duel_is_a_fault_and_nothing_rewrites_it(
 _SUPPORT_DSL = "any<blade>[sharp] @ ally(last) | pass"
 
 
-def test_a_duel_with_no_combat_order_and_a_slot_target_is_a_slot_order_notice(tmp_path: Path):
+def test_a_duel_with_no_entry_and_a_slot_target_is_a_slot_order_notice(tmp_path: Path):
     support = _pcs(tmp_path, "Support", _SUPPORT_DSL)
     dcs = _dcs(
         tmp_path,
@@ -883,10 +883,10 @@ def test_a_duel_with_no_combat_order_and_a_slot_target_is_a_slot_order_notice(tm
     assert check.slot_order[0] in check.notices
 
 
-def test_a_combat_order_leaves_no_slot_order_notice(tmp_path: Path):
+def test_an_order_leaves_no_slot_order_notice(tmp_path: Path):
     dcs = _dcs(
         tmp_path,
-        combat_order=[4, 3, 2, 1],
+        entry=one_at_a_time([4, 3, 2, 1]),
         player_assignments=[PlayerAssignment(players=[2, 3, 4], dsl=_SUPPORT_DSL)],
     )
     bcs = _bcs(tmp_path, default_strategy_id=dcs.id)

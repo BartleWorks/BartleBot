@@ -68,6 +68,7 @@ __all__ = [
     "Entry",
     "NewerFormat",
     "Origin",
+    "bot_strategy_dir",
     "delete_bot_strategy",
     "delete_deck_preset",
     "delete_duel_strategy",
@@ -239,7 +240,8 @@ def delete_deck_preset(
 # ---------------------------------------------------------------------------
 
 
-def _bot_strategy_dir(root: Path) -> Path:
+def bot_strategy_dir(root: Path) -> Path:
+    """Where the Bot Combat Strategies under *root* are, one file each."""
     return root / "bot_strategies"
 
 
@@ -255,7 +257,7 @@ def list_all_bot_strategies(
 ) -> list[BotCombatStrategy]:
     """Return every BotCombatStrategy file regardless of bot_id."""
     shipped, user = _bot_roots(root, user_root)
-    by_id = _merged(_bot_strategy_dir(shipped), _bot_strategy_dir(user), BotCombatStrategy.load)
+    by_id = _merged(bot_strategy_dir(shipped), bot_strategy_dir(user), BotCombatStrategy.load)
     return list(by_id.values())
 
 
@@ -263,7 +265,7 @@ def load_bot_strategy(
     uuid: str, root: str | Path | None = None, user_root: str | Path | None = None
 ) -> BotCombatStrategy:
     shipped, user = _bot_roots(root, user_root)
-    return load_by_id(_bot_strategy_dir(shipped), _bot_strategy_dir(user), uuid, BotCombatStrategy.load)  # type: ignore[return-value]
+    return load_by_id(bot_strategy_dir(shipped), bot_strategy_dir(user), uuid, BotCombatStrategy.load)  # type: ignore[return-value]
 
 
 def save_bot_strategy(
@@ -271,17 +273,29 @@ def save_bot_strategy(
 ) -> None:
     """Write ``s`` to the user root, recording its history into it first (:mod:`bartleby.shared.content_hash`).
 
-    ``record=False`` writes the history ``s`` already has, as an import does (#171).
+    ``record=False`` writes the history ``s`` already has, as an import does (#171). One
+    holding a strategy of its own in a newer format than this build knows is not written,
+    and a WARNING says so: the models drop what they don't know, so the save would lose it
+    (#337).
     """
+    newer = [own for own in (*s.duel_strategies, *s.player_strategies) if library.is_newer_format(own)]
+    if newer:
+        logger.warning(
+            "Not saving Bot Combat Strategy %r: %s %s saved by a newer version. Update to edit it",
+            s.name,
+            ", ".join(repr(own.name) for own in newer),
+            "was" if len(newer) == 1 else "were",
+        )
+        return
     shipped, user = _bot_roots(root, user_root)
     if record:
-        record_save_in(_bot_strategy_dir(shipped), _bot_strategy_dir(user), s, BotCombatStrategy.load)
-    save_by_id(_bot_strategy_dir(user), s.id, s.name, s.save)
+        record_save_in(bot_strategy_dir(shipped), bot_strategy_dir(user), s, BotCombatStrategy.load)
+    save_by_id(bot_strategy_dir(user), s.id, s.name, s.save)
 
 
 def delete_bot_strategy(uuid: str, root: str | Path | None = None, user_root: str | Path | None = None) -> None:
     _, user = _bot_roots(root, user_root)
-    delete_by_id(_bot_strategy_dir(user), uuid)
+    delete_by_id(bot_strategy_dir(user), uuid)
 
 
 def rekey_bot_strategy_states(
@@ -333,7 +347,7 @@ def origin_of(
 def origin_of_bot_strategy(uuid: str, root: str | Path | None = None, user_root: str | Path | None = None) -> Origin:
     """Which root(s) hold Bot Combat Strategy ``uuid``, as :func:`origin_of` answers for a library item."""
     shipped, user = _bot_roots(root, user_root)
-    return origin_in(_bot_strategy_dir, uuid, shipped, user)
+    return origin_in(bot_strategy_dir, uuid, shipped, user)
 
 
 def list_shipped(kind: StrategyKind, root: str | Path | None = None, user_root: str | Path | None = None) -> list:
@@ -356,7 +370,7 @@ def list_shipped_bot_strategies(
     if shipped == user:
         return []
     items = []
-    for path in index_dir(_bot_strategy_dir(shipped)).values():
+    for path in index_dir(bot_strategy_dir(shipped)).values():
         try:
             items.append(BotCombatStrategy.load(path))
         except Exception:

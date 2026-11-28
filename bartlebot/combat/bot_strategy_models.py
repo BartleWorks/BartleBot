@@ -116,7 +116,8 @@ class BotCombatStrategy(BaseModel):
     @classmethod
     def load(cls, path: str | Path) -> BotCombatStrategy:
         with open(path, encoding="utf-8") as f:
-            return cls.model_validate(json.load(f))
+            # The path names the file in the WARNING an own duel still holding combat_order logs.
+            return cls.model_validate(json.load(f), context={"path": str(path)})
 
     def file_dump(self) -> dict:
         """The JSON body of this file, as :meth:`save` writes it."""

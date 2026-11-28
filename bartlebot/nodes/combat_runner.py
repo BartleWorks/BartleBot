@@ -27,6 +27,7 @@ from bartleby.runtime.timing import (
     POLL_INTERVAL,
 )
 from bartleby.shared.combat_defaults import LAST_RESORT_DSL, slot_dsls
+from bartleby.shared.strategy_models import DuelConfig, EntryStep
 
 from bartlebot.game import drop_detection
 from bartlebot.nodes import walking
@@ -41,10 +42,13 @@ _BUILTIN_SOURCE = "BartleBot built-in default"
 
 
 class ResolvedCombat(NamedTuple):
-    """What :func:`resolve_combat` hands a fight: a DSL per player slot, the order to enter, and where it came from."""
+    """What :func:`resolve_combat` hands a fight: a DSL per player slot, how they walk in, and where it came from."""
 
     dsls: list[str]
+    steps: list[EntryStep]
+    """The duel's entry for the players connected (``DuelConfig.entry_steps``), walked in in sequence."""
     order: list[int]
+    """The order wizsprinter counts ``ally(-N)`` through (``DuelConfig.team_order``); empty for the seats'."""
     source: str
     """The phrase the log names it by (``FightResolution.source_label``)."""
     level: "Level"
@@ -58,7 +62,7 @@ def resolve_combat(
     *,
     ambient: bool = False,
 ) -> ResolvedCombat:
-    """Return the per-slot DSLs, combat order, source label and level for the fight *machine* is on.
+    """Return the per-slot DSLs, entry, order, source label and level for the fight *machine* is on.
 
     The duel comes from the four levels in :mod:`bartlebot.combat.combat_resolution`: the
     user's Bot Combat Strategy for the bot, the bot's Official one, the user's Solo or Team
@@ -75,7 +79,9 @@ def resolve_combat(
     from bartlebot.combat.combat_resolution import Level, resolve_fight  # noqa: PLC0415
     from bartlebot.settings_manager import SettingsManager  # noqa: PLC0415
 
-    last_resort = ResolvedCombat([LAST_RESORT_DSL] * num_clients, [], _BUILTIN_SOURCE, Level.LAST_RESORT)
+    last_resort = ResolvedCombat(
+        [LAST_RESORT_DSL] * num_clients, DuelConfig().entry_steps(num_clients), [], _BUILTIN_SOURCE, Level.LAST_RESORT
+    )
     bot_cfg = machine.bot_config
     if bot_cfg is None:
         return last_resort
@@ -105,9 +111,10 @@ def resolve_combat(
     # 1-based player numbers, P1 first, as the clients are indexed from 0.
     per_client_dsl = slot_dsls(dcs, player, num_clients)
 
-    combat_order: list[int] = dcs.combat_order if dcs.combat_order is not None else []
+    steps = dcs.entry_steps(num_clients)
+    order = dcs.team_order(num_clients) or []
 
-    return ResolvedCombat(per_client_dsl, combat_order, res.source_label, res.level)
+    return ResolvedCombat(per_client_dsl, steps, order, res.source_label, res.level)
 
 
 async def seed_chat_baselines(machine, clients: list) -> None:

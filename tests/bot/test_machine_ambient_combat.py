@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from bartleby.runtime.combat import fight as core_fight
+from bartleby.shared.strategy_models import one_at_a_time
 from wizwalker import XYZ
 
 from bartlebot.bot import ambient_combat
@@ -88,7 +89,7 @@ def fast(monkeypatch):
 def combat(monkeypatch):
     """Everything outside the session's own logic, patched where the session looks it up."""
     mocks = SimpleNamespace(
-        resolve=MagicMock(return_value=(["dsl-0", "dsl-1", "dsl-2"], [], "test strategy", None)),
+        resolve=MagicMock(return_value=(["dsl-0", "dsl-1", "dsl-2"], [], [], "test strategy", None)),
         seed=AsyncMock(),
         fights=_Fights(),
         poll_drops=AsyncMock(return_value=["Wand"]),
@@ -155,9 +156,9 @@ async def test_a_lone_fighter_fights_at_once_then_goes_to_the_hub_and_recovery(f
     assert machine.state == "recover"
 
 
-async def test_the_duels_combat_order_goes_to_the_runner(fast, combat):
+async def test_the_duels_order_goes_to_the_runner(fast, combat):
     """The players sit in whatever order they arrive; wizsprinter is handed the duel's to count by."""
-    combat.resolve.return_value = (["dsl-0", "dsl-1"], [2, 1], "test strategy", None)
+    combat.resolve.return_value = (["dsl-0", "dsl-1"], one_at_a_time([2, 1]), [2, 1], "test strategy", None)
     helper, fighter = _client(), _client()
     see_each_other(helper, fighter)
     fighter.in_battle.return_value = True
