@@ -1,5 +1,6 @@
 """Tests for bartlebot.nodes.combat_runner: resolve_combat, and parsing a fight's strategies."""
 
+import logging
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -548,3 +549,27 @@ def test_a_duel_with_no_entry_is_one_step_of_everyone_and_no_order():
 
     assert resolved.steps == [EntryStep(players=[1, 2, 3])]
     assert resolved.order == []
+
+
+def test_a_player_above_a_picked_duels_max_players_walks_in_with_the_team_logged():
+    """A pick run anyway with more players than it was written for: nobody is left outside the fight (#351)."""
+    dcs = DuelCombatStrategy(
+        name="Pair",
+        max_players=2,
+        entry=[EntryStep(players=[2]), EntryStep(players=[1], round=2)],
+        player_assignments=[PlayerAssignment(players=[1, 2], dsl="pass")],
+    )
+    bcs = BotCombatStrategy(name="Farm", bot_id="bot-1", default_strategy_id=dcs.id)
+    machine = _make_machine(bot_id="bot-1")
+
+    with (
+        _patch_active_strategy("bot-1", bcs.id),
+        patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
+        patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
+    ):
+        _dsls, steps, _order, _source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=3)
+
+    assert steps == [EntryStep(players=[2]), EntryStep(players=[3]), EntryStep(players=[1], round=2)]
+    warnings = [msg for msg, level in machine.logs if level == logging.WARNING]
+    assert len(warnings) == 1
+    assert "is for up to 2 player(s), so P3 join(s) with the team" in warnings[0]

@@ -6,10 +6,12 @@ cast. What stays here reads a bot: :func:`resolve_combat`, the DSLs a fight runs
 four levels of ``combat_resolution``; the chat-log drop poll after a fight, through the
 machine's baselines; and joining a fight already under way (:class:`FightCenter`,
 :func:`join_fight`). ``handle_combat`` and the ambient watcher use both. A combat order's
-players wait their turn to join short of the fight (:func:`wait_turn_near`).
+players wait their turn to join short of the fight (:func:`wait_turn_near`), and a player
+who joins in a later round waits there for it (:func:`join_late`).
 """
 
 import asyncio
+import enum
 import logging
 import math
 from collections.abc import Awaitable, Callable, Sequence
@@ -17,6 +19,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
+from bartleby.runtime.combat.hold import RoundHold
+from bartleby.runtime.combat.late_join import wait_for_planning
 from bartleby.runtime.movement.patrols import Patrol, distance_to_segments, segments
 from bartleby.runtime.movement.route import FIGHT_REACH, Leg
 from bartleby.runtime.movement.walk import WalkEnd, plan_in_thread
@@ -113,6 +117,14 @@ def resolve_combat(
 
     steps = dcs.entry_steps(num_clients)
     order = dcs.team_order(num_clients) or []
+    if dcs.entry and num_clients > dcs.max_players:
+        # Only a pick run anyway can have one; left out, it would stand outside the fight (#351).
+        above = list(range(dcs.max_players + 1, num_clients + 1))
+        machine.log(
+            f"{res.source_label} is for up to {dcs.max_players} player(s), so"
+            f" {', '.join(f'P{n}' for n in above)} join(s) with the team after its steps with the team",
+            logging.WARNING,
+        )
 
     return ResolvedCombat(per_client_dsl, steps, order, res.source_label, res.level)
 
@@ -288,6 +300,11 @@ class FightCenter:
     def groups(self) -> list[list]:
         """Every fight's members, each list in the order they were seen in battle."""
         return [list(fight.members) for fight in self._fights]
+
+    def members_for(self, client) -> list:
+        """The players in the fight *client* would join, but itself; empty while none on its realm is in one."""
+        fight = self._fight_for(client)
+        return [m for m in fight.members if m is not client] if fight is not None else []
 
     def center_for(self, client):
         """The center *client* should aim at, or None while nobody it shares a realm with has one."""
@@ -585,6 +602,106 @@ async def wait_turn_near(machine, client, index: int, target) -> None:
         await walking.walk_clients(machine, [client], hold, numbers=[number], wait_for_preempt=False)
     except Exception as exc:  # noqa: BLE001 - it steps in from wherever it is
         machine.log(f"P{number}: could not walk to wait its turn ({exc!r})", logging.DEBUG)
+
+
+# ---------------------------------------------------------------------------
+# Joining in a later round (#351)
+# ---------------------------------------------------------------------------
+
+
+class LateJoin(enum.Enum):
+    """How a late player's :func:`join_late` ended."""
+
+    JOINED = "joined"
+    """It is in battle: walked in during its round, or pulled into a fight before it."""
+    OVER = "over"
+    """The fight ended before it got in, so it stayed out: the fight's result is the node's."""
+    FAILED = "failed"
+    """Its round came and it could not get in."""
+
+
+async def _pulled_in(client) -> None:
+    """Return once *client* reads in battle. An unreadable read is no evidence of a fight."""
+    while True:
+        try:
+            if await client.in_battle() is True:
+                return
+        except Exception:
+            pass
+        await asyncio.sleep(POLL_INTERVAL)
+
+
+async def _in_battle(client) -> bool:
+    try:
+        return await client.in_battle() is True
+    except Exception:
+        return False
+
+
+async def join_late(
+    machine,
+    client,
+    index: int,
+    fight: FightCenter,
+    round_num: int,
+    timeout: float,
+    *,
+    hold: RoundHold,
+    at_hold_point: Awaitable | None = None,
+    find_target: Callable[[object], Awaitable[object]] | None = None,
+) -> LateJoin:
+    """Walk *client* into the fight during round *round_num*'s planning phase, from where it waits.
+
+    It first finishes *at_hold_point*, its walk to :func:`wait_turn_near`'s spot. Then it
+    watches the fight through the players of ours already in it (``FightCenter.members_for``
+    and core's ``wait_for_planning``), and walks in through :func:`join_fight` at the first
+    planning phase of round *round_num* or a later one: one that gets there after its round's
+    planning phase has ended walks in at the next. *hold* is told the round it walks in
+    during, so the players already in hold their casts for it. *timeout* starts once it walks
+    in, and counts only the waits it was sized for, as :func:`join_fight` does: the wait for
+    the round is no part of it.
+
+    A player found in battle before its round, pulled into a fight on the way or where it
+    waits, fights there: a join round can't undo an entry. One with no fight of ours on its
+    realm to wait for walks in at once, aiming at the mob with *find_target* as a first step
+    would. The fight ending before its round leaves it out (``OVER``), and so does a join
+    that gives up on a fight that has ended; one that gives up on a fight still going is
+    ``FAILED``.
+    """
+    number = index + 1
+    if at_hold_point is not None:
+        await at_hold_point
+    if await _in_battle(client):
+        await fight.publish(machine, client, index)
+        machine.log(f"P{number} was pulled into a fight before round {round_num}; fighting it", logging.INFO)
+        return LateJoin.JOINED
+    if not fight.members_for(client):
+        machine.log(f"P{number}: no fight of ours on its realm to wait for; walking in now", logging.INFO)
+        joined = await join_fight(machine, client, index, fight, timeout, find_target=find_target)
+        return LateJoin.JOINED if joined else LateJoin.FAILED
+
+    watching = asyncio.ensure_future(wait_for_planning(lambda: fight.members_for(client), round_num))
+    pulled = asyncio.ensure_future(_pulled_in(client))
+    try:
+        await asyncio.wait({watching, pulled}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (watching, pulled):
+            task.cancel()
+    if pulled.done() and not pulled.cancelled():
+        await fight.publish(machine, client, index)
+        machine.log(f"P{number} was pulled into a fight before round {round_num}; fighting it", logging.INFO)
+        return LateJoin.JOINED
+    now = watching.result() if watching.done() and not watching.cancelled() else None
+    if now is None:
+        machine.log(f"P{number}: the fight ended before round {round_num}; it stays out", logging.INFO)
+        return LateJoin.OVER
+
+    hold.walking_in(client, now)
+    late = "" if now == round_num else f" (it was due in round {round_num})"
+    machine.log(f"P{number} walks in during round {now}'s planning phase{late}", logging.INFO)
+    if await join_fight(machine, client, index, fight, timeout, find_target=find_target):
+        return LateJoin.JOINED
+    return LateJoin.OVER if await fight.is_over(client) else LateJoin.FAILED
 
 
 async def duel_center(client):
