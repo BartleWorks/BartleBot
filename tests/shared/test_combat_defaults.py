@@ -34,7 +34,7 @@ from bartleby.shared.combat_defaults import (
 )
 from bartleby.shared.official_set import set_version
 from bartleby.shared.store_files import index_dir, slugify
-from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerCombatStrategy
+from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerCombatStrategy, one_at_a_time
 
 from bartlebot.combat.bot_strategy_owner import load_working_set
 
@@ -188,7 +188,7 @@ def test_team_duel_has_p1_hit_and_the_rest_support_casting_p1_last():
     duel = _duel(SHIPPED_TEAM_DUEL_ID)
     pcs = {SHIPPED_TEAM_HITTER_ID: "hit", SHIPPED_DEFAULT_SUPPORT_ID: "support"}
     assert [duel.resolve_dsl_for_player(n, pcs) for n in (1, 2, 3, 4)] == ["hit", "support", "support", "support"]
-    assert duel.combat_order == [4, 3, 2, 1]
+    assert duel.entry == one_at_a_time([4, 3, 2, 1])
 
 
 def test_everyone_attacks_runs_the_team_hitter_on_all_four():
@@ -508,3 +508,9 @@ def test_the_shipped_decks_read_as_official(tmp_path: Path):
 
     assert ids
     assert {ws.status(StrategyKind.DECK, deck_id) for deck_id in ids} == {Origin.SHIPPED}
+
+
+def test_shared_set_version_rose_with_the_entry_lists():
+    """Every shipped duel was rewritten to an entry list, in format 2, at version
+    12 (Stage 1 of #337); tests/tools/test_migrate_duel_entry.py pins that each enters as before."""
+    assert SHARED_SET_VERSION >= 12

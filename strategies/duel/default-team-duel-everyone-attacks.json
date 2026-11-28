@@ -1,6 +1,5 @@
 {
   "min_players": 2,
-  "max_players": 4,
   "player_assignments": [
     {
       "players": [
@@ -12,7 +11,8 @@
       "player_combat_strategy_id": "dc7b81c3-c4cf-4ef8-8d4c-7a15d7982c47"
     }
   ],
-  "description": "For a team of 2–4 in which everyone runs Default Team Hitter. Also the shipped default for an ambient fight, where nothing fixes who joins last.",
+  "description": "For a team of 2\u20134 in which everyone runs Default Team Hitter. Also the shipped default for an ambient fight, where nothing fixes who joins last.",
   "id": "f51b5e89-ba2b-40da-81ef-301e26ca5dd5",
-  "name": "Default Team Duel (Everyone Attacks)"
+  "name": "Default Team Duel (Everyone Attacks)",
+  "format": 2
 }

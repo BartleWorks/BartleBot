@@ -1,10 +1,26 @@
 {
   "min_players": 2,
-  "combat_order": [
-    4,
-    3,
-    2,
-    1
+  "entry": [
+    {
+      "players": [
+        4
+      ]
+    },
+    {
+      "players": [
+        3
+      ]
+    },
+    {
+      "players": [
+        2
+      ]
+    },
+    {
+      "players": [
+        1
+      ]
+    }
   ],
   "player_assignments": [
     {
@@ -22,7 +38,8 @@
       "player_combat_strategy_id": "f0b1a45f-4b97-4b7e-aae8-e334307185ce"
     }
   ],
-  "description": "For a team of 2–4 against a boss that cheats when a Feint is cast. P1 runs Default No-Feints Hitter and P2–P4 Default No-Feints Support, so no one casts one.",
+  "description": "For a team of 2\u20134 against a boss that cheats when a Feint is cast. P1 runs Default No-Feints Hitter and P2\u2013P4 Default No-Feints Support, so no one casts one.",
   "id": "73d9e424-d576-4068-a779-4b914ae07201",
-  "name": "Default Team Boss Duel (No Feints)"
+  "name": "Default Team Boss Duel (No Feints)",
+  "format": 2
 }

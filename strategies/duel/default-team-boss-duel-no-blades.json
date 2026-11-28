@@ -1,10 +1,26 @@
 {
   "min_players": 2,
-  "combat_order": [
-    4,
-    3,
-    2,
-    1
+  "entry": [
+    {
+      "players": [
+        4
+      ]
+    },
+    {
+      "players": [
+        3
+      ]
+    },
+    {
+      "players": [
+        2
+      ]
+    },
+    {
+      "players": [
+        1
+      ]
+    }
   ],
   "player_assignments": [
     {
@@ -22,7 +38,8 @@
       "player_combat_strategy_id": "0c0f0554-df96-440d-837e-21ca2004198e"
     }
   ],
-  "description": "For a team of 2–4 against a boss that cheats when a blade is cast. P1 runs Default No-Blades Hitter and P2–P4 Default No-Blades Support, so no one casts one.",
+  "description": "For a team of 2\u20134 against a boss that cheats when a blade is cast. P1 runs Default No-Blades Hitter and P2\u2013P4 Default No-Blades Support, so no one casts one.",
   "id": "d046f7be-899f-42e9-ab9e-c435eac21072",
-  "name": "Default Team Boss Duel (No Blades)"
+  "name": "Default Team Boss Duel (No Blades)",
+  "format": 2
 }
