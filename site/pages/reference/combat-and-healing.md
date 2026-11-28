@@ -68,7 +68,7 @@ The bot stops after 5 consecutive failures on this node.
 **Returns**
 
 - **SUCCESS**: Every player finished the battle.
-- **FAILURE**: No enemy was found, a player had no mana, the battle didn't start or end in time, or the fight was fled.
+- **FAILURE**: No enemy was found, a player had no mana, the battle didn't start or end in time, the fight was fled, or a player joining in a later round could not get in.
 
 **Bot options** it adds to the bot's **Options** tab:
 
@@ -77,7 +77,7 @@ The bot stops after 5 consecutive failures on this node.
 
 **Usage notes**
 
-Players walk up to the enemy, and once a fight has started, to its duel circle. With Avoid Mobs on, the walk keeps clear of every other enemy, so it starts no other fight. When the fight's Duel Strategy sets a combat order, the players join in that order: while the first starts the fight, the others wait their turn a short way off, then step in one at a time. The time spent walking does not count toward entering combat, but it does count toward Max Duration.
+Players walk up to the enemy, and once a fight has started, to its duel circle. With Avoid Mobs on, the walk keeps clear of every other enemy, so it starts no other fight. When the fight's Duel Strategy sets a combat order, the players join in that order: while the first starts the fight, the others wait their turn a short way off, then step in one at a time. A player the order has join in a later round waits there until that round's planning phase, watching the fight through the players already in it, and the players in hold their cards for it while it walks in. If the fight ends first, it stays out. The time spent walking, or waiting for a round, does not count toward entering combat, but it does count toward Max Duration.
 
 ## Handle Potions { #handle-potions }
 
