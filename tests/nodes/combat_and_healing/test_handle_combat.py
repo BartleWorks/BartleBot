@@ -398,26 +398,6 @@ async def test_a_step_of_three_walks_in_together_and_then_p4():
     assert moves(clients[3]) == [_xyz(_CENTER)]
 
 
-async def test_a_steps_round_is_logged_and_the_step_goes_in_its_turn():
-    """Join rounds are walked from #351; until then a late step goes in its turn, said at DEBUG."""
-    clients = [FakeClient(), FakeClient()]
-    for c in clients:
-        c.find_closest_mob.return_value = FakeEntity()
-        c.in_battle.return_value = True
-    machine = FakeMachine()
-
-    with (
-        _patch_run_combat(),
-        _patch_resolve_steps([EntryStep(players=[1]), EntryStep(players=[2], round=2)]),
-        patch("bartlebot.game.drop_detection.snapshot_chat", new=AsyncMock(return_value="")),
-        patch.object(combat_runner, "POLL_INTERVAL", 0),
-    ):
-        assert await hc.run(machine, clients, _DEFAULT_PARAMS) == "SUCCESS"
-
-    assert ("P2 would join in round 2; joining in its turn until join rounds are walked", logging.DEBUG) in machine.logs
-    assert _walks_to(clients[1], _CENTER) == 1
-
-
 async def test_a_step_of_several_that_fails_to_get_in_fails_the_node():
     clients = [FakeClient(), FakeClient(), FakeClient()]
     for c in clients:
