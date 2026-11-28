@@ -202,6 +202,8 @@ class Fight:
 
     `team_order` names the team in the duel's combat order, as the runner hands it to
     wizsprinter (`team_order`), for `ally(-N)` to count through; None leaves it to the seats.
+    It may name a player not in `team` yet, one joining in a later round, as the runner's
+    order does from round 1 (#351).
     """
 
     team: Sequence[Wizard]
@@ -327,8 +329,11 @@ async def cast(dsl: str, fight: Fight) -> Turn:
     sprinty.was_pass = True
     sprinty.rel_round_offset = -sum(1 for r in provider.config.specific_rounds if r < fight.round)
     if fight.team_order is not None:
-        # fake_combat gives each team member the owner id of its seat, 1 up.
-        sprinty.team_order = [names.index(name) + 1 for name in fight.team_order]
+        # fake_combat gives each team member the owner id of its seat, 1 up; a player not in
+        # the fight yet has an id no seat has.
+        sprinty.team_order = [
+            names.index(name) + 1 if name in names else 1000 + i for i, name in enumerate(fight.team_order)
+        ]
 
     with patch.object(sprinty_combat, "asyncio", _INSTANT):
         await sprinty.handle_round()
