@@ -20,6 +20,7 @@ from bartleby.runtime.clients import game_keys, sightings
 from bartleby.runtime.game.key_bindings import KeyMap
 from wizwalker import XYZ
 from wizwalker.extensions.wizsprinter import SprintyClient
+from wizwalker.memory import DuelPhase
 
 from bartlebot.paths import project_root
 from tests.node_helper_patches import patch_helper
@@ -129,6 +130,10 @@ class FakeClient:
         # teleport to one is never mistaken for a teleport to the other.
         self.duel = MagicMock()
         self.duel.position = AsyncMock(return_value=XYZ(500.0, 600.0, 0.0))
+        # The duel's round and phase, as a player in it reads them: round 1's planning phase,
+        # unless a test drives them (a late player watches them through the players in, #351).
+        self.duel.round_num = AsyncMock(return_value=1)
+        self.duel.duel_phase = AsyncMock(return_value=DuelPhase.planning)
         self.body = MagicMock()
         self.body.position = AsyncMock(return_value=XYZ(0.0, 0.0, 0.0))
         self.root_window = MagicMock()

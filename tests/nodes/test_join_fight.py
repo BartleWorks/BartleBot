@@ -109,6 +109,21 @@ async def test_a_center_is_never_shared_across_realms():
     elsewhere.walk_to.assert_not_awaited()
 
 
+async def test_a_fights_members_are_those_on_the_clients_realm_but_itself():
+    """What a late player watches the fight's round through (#351)."""
+    machine = FakeMachine()
+    here, there, late, elsewhere = FakeClient(), FakeClient(), FakeClient(), FakeClient()
+    for fighter in (here, there):
+        fighter.in_battle.return_value = True
+    fight = FightCenter(share=lambda a, b: elsewhere not in (a, b))
+    await fight.publish(machine, here, 0)
+    await fight.publish(machine, there, 1)
+
+    assert fight.members_for(late) == [here, there]
+    assert fight.members_for(here) == [there]
+    assert fight.members_for(elsewhere) == []
+
+
 # ---------------------------------------------------------------------------
 # A center that cannot be stood on (#157)
 # ---------------------------------------------------------------------------

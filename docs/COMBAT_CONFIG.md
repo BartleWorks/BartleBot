@@ -505,14 +505,48 @@ however the team sat. A step of several players hands over no order: they sit in
 order they arrive, and the seats decide, so a slot strategy there gets the `slot_order` notice
 below. What the order can't fix is the casting order, which is still the seats'.
 
-**Handle Combat walks the steps** (`handle_combat._walk_in`). A step's players walk at once,
-aiming again until all are in battle, and the next step starts once they are. Everyone in a
-later step walks at once to wait its turn `FIGHT_HOLD` short of the fight
-(`combat_runner.wait_turn_near`), so its turn is a short step in. A step's round is not
-walked yet: until Stage 2 (#351) it is logged at DEBUG and the step goes in its turn. A player
-above a duel's `max_players`, which only a pick run anyway can have, is in no step, as no
-combat order named one; Stage 2 decides what it should do. An ambient fight's players join as
+**Handle Combat walks the steps with the team** (`handle_combat._walk_in`). A step's players
+walk at once, aiming again until all are in battle, and the next step starts once they are.
+Everyone in a later step walks at once to wait its turn `FIGHT_HOLD` short of the fight
+(`combat_runner.wait_turn_near`), so its turn is a short step in. A player above a duel's
+`max_players`, which only a pick run anyway can have, gets a step of its own with the team,
+after the other steps with it (`entry_steps`), and `resolve_combat` logs that at WARNING:
+left out, it was never walked in, and its combat waited for a fight it never got to. A pick
+whose first step for the team waits for a round has that step join with the team instead,
+logged at WARNING, since somebody has to start the fight. An ambient fight's players join as
 they always have, and only its order comes from the duel's entry (`docs/AMBIENT_COMBAT.md`).
+
+**Then the late steps, in order** (#351, `combat_runner.join_late`), each once the step before
+is in or has stayed out. A late player waits at its hold point and watches the fight through
+the players of ours already in it on its realm (`FightCenter.members_for`, core's
+`wait_for_planning`), never on a timer, and walks in through `join_fight` at the first
+planning phase of its round or a later one: one that reaches its hold point after its round's
+planning phase has ended walks in at the next. Its players walk in together. Each join is
+handed to core's `run_fight(joins=)`, which starts each player's combat as it reads in battle,
+so the players with the team fight round 1 while the late ones wait.
+
+- **The players already in hold their cast for those walking in** (core's `RoundHold`). At the
+  start of each planning phase, before the flee vote, a cast waits for every late player
+  walking in during that round, or due by it and still on its way to its hold point, until it
+  is in, its join gives up, or `AMBIENT_HELP_HOLD` (20 s) after the later of the round's
+  planning phase and its latest join. Joining restarts the game's planning timer and keeps the
+  cards already chosen, so the hold costs only the walk.
+- **A player still to join counts as able to deal damage.** No round counts toward fleeing a
+  fight while a late player is on its way: a hitter joining in round 3 is the damage the team
+  is waiting for. A duel with no late step flees as before.
+- **The timeouts.** The round wait counts toward Max Duration, as the fight does, and never
+  toward `ENTER_COMBAT_TIMEOUT`, which starts once the player walks in.
+- **How it ends.** A fight that ends before a step's round leaves its players out, logged at
+  INFO, and the node's result is the fight's. Every join still pending is called off once the
+  fight is over for the players in it, or once a flee is called for: walking onto a circle a
+  fight has left, or one being fled, would start a fight of its own. A late player that could
+  not get in leaves the fight to finish without it, and the node then fails ("P1 could not join
+  in round 2"), after the drop poll for the players who fought, so recovery puts the team back
+  together. A failed step doesn't stop the steps after it.
+- **A player pulled into a fight before its round** fights it at once, logged at INFO: a join
+  round can't undo an entry. In a Together bot, one pulled into another duel circle is a split,
+  repaired after the fight as the one-fight check's is. A late player in a Separate bot with no
+  fight of ours on its realm walks in at once, as a first step would.
 
 **Format 2, and the one migration.** The entry replaced `combat_order`, and every duel file is
 written in format 2 (`DUEL_FORMAT`), so a build that knows only format 1 opens one read-only

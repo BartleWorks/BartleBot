@@ -123,6 +123,26 @@ async def test_a_support_blades_the_duels_p1_wherever_p1_sat(order, bladed):
     assert await cast(support_dsl(), fight) == Turn("Storm Blade", bladed)
 
 
+@pytest.mark.parametrize(
+    ("round_num", "on_the_team", "bladed"),
+    [(1, ["P4", "P3", "P2"], "P2"), (2, ["P4", "P3", "P2", "P1"], "P1")],
+)
+async def test_ally_last_is_whoever_is_last_in_the_duel_that_round(round_num, on_the_team, bladed):
+    """Default Team Duel with P1 joining in round 2: the runner's order names P1 from round 1,
+    and wizsprinter skips it while it is out, so the blade on `ally(last)` lands on P2 in
+    round 1 and on P1 once it is in (#351)."""
+    fight = Fight(
+        team=[Wizard(name) for name in on_the_team],
+        me="P3",
+        enemies=[BOSS],
+        hand=[STORM_BLADE],
+        round=round_num,
+        team_order=("P4", "P3", "P2", "P1"),
+    )
+
+    assert await cast(support_dsl(), fight) == Turn("Storm Blade", bladed)
+
+
 async def test_a_mob_fight_after_round_1_casts_a_mass_trap_with_no_blade():
     turn = await cast(support_dsl(), as_p2(MASS_HEX, SIRENS, enemies=[MOB, MOB], round=3))
 
