@@ -1,11 +1,26 @@
 {
   "min_players": 2,
-  "max_players": 4,
-  "combat_order": [
-    4,
-    3,
-    2,
-    1
+  "entry": [
+    {
+      "players": [
+        4
+      ]
+    },
+    {
+      "players": [
+        3
+      ]
+    },
+    {
+      "players": [
+        2
+      ]
+    },
+    {
+      "players": [
+        1
+      ]
+    }
   ],
   "player_assignments": [
     {
@@ -23,7 +38,8 @@
       "player_combat_strategy_id": "d2496f8b-85c5-44f5-98da-13fb0c7ddea5"
     }
   ],
-  "description": "For a team of 2–4. P1 runs Default Team Hitter, and P2–P4 run Default Support, which buffs P1 and traps the boss.",
+  "description": "For a team of 2\u20134. P1 runs Default Team Hitter, and P2\u2013P4 run Default Support, which buffs P1 and traps the boss.",
   "id": "9594ae6a-2cdc-4990-9ee7-3c43bb715121",
-  "name": "Default Team Duel"
+  "name": "Default Team Duel",
+  "format": 2
 }

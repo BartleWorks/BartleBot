@@ -144,7 +144,7 @@ from bartleby.qt.widgets.layout.flow_layout import FlowLayout
 from bartleby.qt.widgets.pickers.picker_popup import PickerButton, Section
 from bartleby.qt.widgets.pills.pill import AccentPill, ActionPill, NeutralPill, WarningPill
 from bartleby.qt.widgets.pills.player_pills import PlayerBadgeRow
-from bartleby.runtime.combat.strategy_summary import HealthStatus, format_combat_order, summarize_duel
+from bartleby.runtime.combat.strategy_summary import HealthStatus, format_order, summarize_duel
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -806,7 +806,7 @@ class StrategyPanel(CardFrame):
         lines = summary.lines[:_MAX_ASSIGNMENT_LINES]
         # The order facet is drawn as pills after the text, so it leaves the text; the
         # words stay in the tooltip. "Simultaneous" has no slots and is kept as a word.
-        order_text = format_combat_order(summary.combat_order) if summary.combat_order else None
+        order_text = format_order(summary.team_order) if summary.team_order else None
         parts = [facet for facet in summary.facets if facet != order_text]
         if not lines:
             # Said out loud rather than left blank. A duel config with a player range and
@@ -814,10 +814,10 @@ class StrategyPanel(CardFrame):
             # is a real configuration and not an empty card.
             parts.append("no player assignments")
         text = " · ".join(parts)
-        self._meta.setText(f"{text} ·" if text and summary.combat_order else text)
+        self._meta.setText(f"{text} ·" if text and summary.team_order else text)
         self._meta.setToolTip(" · ".join([*summary.facets, *([] if lines else ["no player assignments"])]))
-        self._order_badges.set_players(summary.combat_order)
-        self._meta_row.setVisible(bool(parts) or bool(summary.combat_order))
+        self._order_badges.set_players(summary.team_order)
+        self._meta_row.setVisible(bool(parts) or bool(summary.team_order))
 
         for row, label, badges, line in zip(
             self._assignment_rows, self._assignment_lbls, self._assignment_badges, lines

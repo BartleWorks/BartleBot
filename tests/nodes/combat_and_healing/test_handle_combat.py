@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, call, patch
 
 import pytest
 from bartleby.runtime.combat import fight as core_fight
+from bartleby.shared.strategy_models import EntryStep, one_at_a_time
 from wizwalker import XYZ
 
 import bartlebot.nodes.combat_and_healing.handle_combat as hc
@@ -33,15 +34,20 @@ _DROP_LINE = "Art_Chat_System.dds> <>IronBloom<;Reagent>"
 _DEFAULT_PARAMS = {"enemy": "", "use_default_strategy": True}
 
 
-# Convenience: mock resolve_combat to return a specific combat_order.
-def _patch_resolve_combat(combat_order: list[int]):
+# Convenience: mock resolve_combat to return a duel walking its players in in *order*, one at a time.
+def _patch_resolve_combat(order: list[int]):
+    return _patch_resolve_steps(one_at_a_time(order), order)
+
+
+def _patch_resolve_steps(steps: list[EntryStep], order: list[int] | None = None):
+    """Mock resolve_combat to return a duel whose entry, for the players connected, is *steps*."""
     from unittest.mock import patch  # noqa: PLC0415
 
     from bartleby.shared.combat_defaults import LAST_RESORT_DSL  # noqa: PLC0415
 
     return patch(
         "bartlebot.nodes.combat_and_healing.handle_combat.resolve_combat",
-        return_value=([LAST_RESORT_DSL, LAST_RESORT_DSL], combat_order, "test", None),
+        return_value=([LAST_RESORT_DSL] * 4, steps, order or [], "test", None),
     )
 
 
@@ -193,8 +199,8 @@ async def test_success_no_drops():
     assert machine.drops == []
 
 
-async def test_combat_order_sequential():
-    """combat_order sends clients one at a time in the specified order."""
+async def test_an_order_sends_clients_one_at_a_time():
+    """One player per step sends clients one at a time in the duel's order."""
     c1 = FakeClient()
     c2 = FakeClient()
     c1.find_closest_mob.return_value = FakeEntity()
@@ -330,27 +336,107 @@ async def test_a_failed_entry_calls_off_the_waits_still_walking():
     assert called_off.is_set()
 
 
-async def test_combat_order_invalid_client_number_skipped():
-    """combat_order referencing a client that doesn't exist is silently skipped."""
-    from bartleby.shared.combat_defaults import LAST_RESORT_DSL
-
+async def test_an_entry_naming_no_connected_player_walks_nobody():
+    """A duel's steps name only players above those connected: none is walked in, as an order naming none was."""
     client = FakeClient()
     client.find_closest_mob.return_value = FakeEntity()
 
     with (
         _patch_run_combat(),
-        patch(
-            "bartlebot.nodes.combat_and_healing.handle_combat.resolve_combat",
-            return_value=([LAST_RESORT_DSL], [5], "test", None),
-        ),
+        _patch_resolve_steps([]),
         patch("bartlebot.game.drop_detection.snapshot_chat", new=AsyncMock(return_value="")),
         patch.object(combat_runner, "POLL_INTERVAL", 0),
     ):
         result = await hc.run(FakeMachine(), [client], _DEFAULT_PARAMS)
 
-    # Client 5 doesn't exist (only 1 client), so the combat_order entry is skipped.
     assert result == "SUCCESS"
     client.walk_to.assert_not_called()
+
+
+async def test_a_step_of_three_walks_in_together_and_then_p4():
+    """[{"players": [1, 2, 3]}, {"players": [4]}]: three at once, then P4 from where it waited."""
+    clients = [FakeClient() for _ in range(4)]
+    for c in clients:
+        c.find_closest_mob.return_value = FakeEntity()
+        c.in_battle.return_value = True
+    events: list[str] = []
+    first_three = asyncio.Event()
+    started: set[int] = set()
+
+    def _walker(number: int):
+        async def _walk(target):
+            events.append(f"P{number} walks")
+            if number <= 3:
+                started.add(number)
+                if len(started) == 3:
+                    first_three.set()
+                # Each of the three is still on its way until all three have set off: together.
+                await asyncio.wait_for(first_three.wait(), 5)
+
+        return _walk
+
+    for number, c in enumerate(clients, start=1):
+        c.walk_to.side_effect = _walker(number)
+    waited: list[int] = []
+
+    async def _wait_turn(machine, client, index, target):
+        waited.append(index + 1)
+
+    with (
+        _patch_run_combat(),
+        _patch_resolve_steps([EntryStep(players=[1, 2, 3]), EntryStep(players=[4])]),
+        patch("bartlebot.game.drop_detection.snapshot_chat", new=AsyncMock(return_value="")),
+        patch.object(combat_runner, "POLL_INTERVAL", 0),
+        patch.object(hc, "wait_turn_near", new=_wait_turn),
+    ):
+        result = await hc.run(FakeMachine(), clients, _DEFAULT_PARAMS)
+
+    assert result == "SUCCESS"
+    assert waited == [4]
+    assert sorted(events[:3]) == ["P1 walks", "P2 walks", "P3 walks"]
+    assert events[3:] == ["P4 walks"]
+    assert moves(clients[3]) == [_xyz(_CENTER)]
+
+
+async def test_a_steps_round_is_logged_and_the_step_goes_in_its_turn():
+    """Join rounds are walked from #351; until then a late step goes in its turn, said at DEBUG."""
+    clients = [FakeClient(), FakeClient()]
+    for c in clients:
+        c.find_closest_mob.return_value = FakeEntity()
+        c.in_battle.return_value = True
+    machine = FakeMachine()
+
+    with (
+        _patch_run_combat(),
+        _patch_resolve_steps([EntryStep(players=[1]), EntryStep(players=[2], round=2)]),
+        patch("bartlebot.game.drop_detection.snapshot_chat", new=AsyncMock(return_value="")),
+        patch.object(combat_runner, "POLL_INTERVAL", 0),
+    ):
+        assert await hc.run(machine, clients, _DEFAULT_PARAMS) == "SUCCESS"
+
+    assert ("P2 would join in round 2; joining in its turn until join rounds are walked", logging.DEBUG) in machine.logs
+    assert _walks_to(clients[1], _CENTER) == 1
+
+
+async def test_a_step_of_several_that_fails_to_get_in_fails_the_node():
+    clients = [FakeClient(), FakeClient(), FakeClient()]
+    for c in clients:
+        c.find_closest_mob.return_value = FakeEntity()
+        c.in_battle.return_value = False
+    machine = FakeMachine()
+
+    with (
+        _patch_run_combat(),
+        _patch_resolve_steps([EntryStep(players=[1, 2]), EntryStep(players=[3])]),
+        patch("bartlebot.game.drop_detection.snapshot_chat", new=AsyncMock(return_value="")),
+        patch.object(combat_runner, "POLL_INTERVAL", 0),
+        patch.object(combat_runner, "COMBAT_TP_RETRY_INTERVAL", 0.01),
+        patch.object(hc, "ENTER_COMBAT_TIMEOUT", 0.05),
+        patch.object(hc, "wait_turn_near", new=AsyncMock()),
+    ):
+        assert await hc.run(machine, clients, _DEFAULT_PARAMS) == "FAILURE"
+
+    assert any("waiting for clients to enter combat" in msg for msg, _lvl in machine.logs)
 
 
 async def test_success_with_drops():
@@ -884,7 +970,7 @@ def _fled_on(level, source: str = "duel strategy 'Default Team Duel' (the shippe
     )
     machine.state = "boss"
     fled = core_fight.FightResult(core_fight.FightEnd.FLED, [])
-    return machine, client, fled, ([LAST_RESORT_DSL], [], source, level)
+    return machine, client, fled, ([LAST_RESORT_DSL], [EntryStep(players=[1])], [], source, level)
 
 
 @pytest.mark.parametrize("level_name", ["YOUR_DEFAULT", "SHIPPED_DEFAULT"])
@@ -949,7 +1035,7 @@ async def test_a_won_fight_reports_no_flee():
     assert not _log_lines(machine, "on a default")
 
 
-async def test_the_fights_combat_order_goes_to_the_runner():
+async def test_the_fights_order_goes_to_the_runner():
     """wizsprinter counts ally(last) through the duel's order, should a seat have come out of it."""
     from bartleby.runtime.combat.fight import FightEnd, FightResult
 

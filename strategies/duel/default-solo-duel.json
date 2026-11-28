@@ -1,5 +1,4 @@
 {
-  "min_players": 1,
   "max_players": 1,
   "player_assignments": [
     {
@@ -11,5 +10,6 @@
   ],
   "description": "Default duel strategy for one player. Runs Default.",
   "id": "530aa34e-1567-4492-b507-12529a41f0db",
-  "name": "Default Solo Duel"
+  "name": "Default Solo Duel",
+  "format": 2
 }

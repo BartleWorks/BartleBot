@@ -166,7 +166,7 @@ class AmbientSession:
             resolved = combat_runner.resolve_combat(
                 machine, use_default_strategy=self.node_strategy, num_clients=len(clients)
             )
-        dsls, order, source, _level = resolved
+        dsls, _steps, order, source, _level = resolved
         self._log(f"DSL source={source!r}", logging.DEBUG)
 
         zones = await asyncio.gather(*(_zone(c) for c in clients))

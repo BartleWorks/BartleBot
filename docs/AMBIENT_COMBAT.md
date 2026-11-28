@@ -111,8 +111,9 @@ Players are named by number in every log line (P1, P2), never by name.
    (`resolve_combat(..., num_clients=len(clients), ambient=True)` gives one per slot): a helper,
    a client that walked into the fight, a bystander pulled into a second one. Drops are polled
    for every participant. Nothing here orders who joins, so the seats are whatever order the
-   players arrived in, but the run is handed the duel's combat order (`CombatRun(order=)`),
-   which wizsprinter counts `ally(last)` through. So a bot on the shipped defaults runs Default
+   players arrived in, but the run is handed the duel's order (`CombatRun(order=)`, its
+   entry's `team_order`: `docs/COMBAT_CONFIG.md`, *Stagger joining*), which wizsprinter counts
+   `ally(last)` through. So a bot on the shipped defaults runs Default
    Team Duel, and its supports buff P1 wherever P1 sat; `docs/COMBAT_CONFIG.md` has the rest.
 7. **Afterwards**, per fight: a won one as below, a fled one by collecting wisps in the hub where
    the flee left its players.

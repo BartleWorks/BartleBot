@@ -75,3 +75,22 @@ def test_adding_and_removing_a_state_edits_the_fights():
 
     assignment.remove_state("boss1")
     assert assignment.state_ids == ["boss2"]
+
+
+def test_an_own_duel_still_holding_combat_order_is_logged_with_its_file(tmp_path: Path, caplog, monkeypatch):
+    """No converter: the migration missed it, so it enters everyone at once, and the WARNING names the file (#337)."""
+    import json  # noqa: PLC0415
+
+    from bartleby.shared import strategy_models  # noqa: PLC0415
+
+    monkeypatch.setattr(strategy_models, "_LEGACY_WARNED", set())
+    path = tmp_path / "farm.json"
+    data = BotCombatStrategy(name="Farm", bot_id="b1").file_dump()
+    data["duel_strategies"] = [{"id": "d1", "name": "Old", "combat_order": [2, 1]}]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    with caplog.at_level("WARNING"):
+        loaded = BotCombatStrategy.load(path)
+
+    assert loaded.duel_strategies[0].entry == []
+    assert f"Duel 'Old' (d1) in {path} still holds combat_order" in caplog.text

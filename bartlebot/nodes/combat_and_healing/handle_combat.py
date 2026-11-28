@@ -5,6 +5,7 @@ import logging
 import time
 
 from bartleby.runtime.combat.fight import FightEnd, run_fight
+from bartleby.runtime.combat.strategy_summary import format_entry, format_players
 
 from bartlebot.nodes import node_helpers, walking
 from bartlebot.nodes.combat_runner import (
@@ -112,13 +113,15 @@ async def run(machine, clients: list, params: dict) -> str:
       3. If max_duration is set and has elapsed, return FAILURE.
       4. Snapshot chat to enable drop detection after combat.
       5. Walk clients to their targets, each walk into the fight (combat_runner.join_fight):
-         - If the resolved Duel Combat Strategy sets a combat order: send clients one at
-           a time in that order, waiting for each to report in_battle(). Meanwhile everyone
-           after the first walks to wait its turn FIGHT_HOLD short of the fight
-           (combat_runner.wait_turn_near), so its turn is a short step in.
-         - Otherwise: walk all clients at once, aiming again every COMBAT_TP_RETRY_INTERVAL
-           until all report in_battle(). Return FAILURE if ENTER_COMBAT_TIMEOUT expires,
-           counting the waits and not the walks.
+         The resolved Duel Combat Strategy's entry is a list of steps, walked in in
+         sequence (DuelConfig.entry_steps): a step's players walk at once, aiming again
+         every COMBAT_TP_RETRY_INTERVAL until all report in_battle(), and the next step
+         starts once they have. Meanwhile everyone in a later step walks to wait its turn
+         FIGHT_HOLD short of the fight (combat_runner.wait_turn_near), so its turn is a
+         short step in. A duel with no entry is one step of everyone; one with a combat
+         order, one player per step. A step's round is not walked yet (#351): it is
+         logged at DEBUG and the step goes in its turn. Return FAILURE if
+         ENTER_COMBAT_TIMEOUT expires, counting the waits and not the walks.
          Either way, once any client is in battle its fight center is published, and every
          later walk goes there instead of to the mob (see combat_runner.FightCenter).
          Player Realms: Together -- before anyone walks, ensure_together() ports anyone not
@@ -146,8 +149,8 @@ async def run(machine, clients: list, params: dict) -> str:
     enemy_name: str = params.get("enemy", "")
     use_default_strategy: bool = params.get("use_default_strategy", True)
 
-    # Resolve per-client DSL list, combat order, source label, and the level that answered.
-    per_client_dsl, combat_order, dsl_source, level = resolve_combat(machine, use_default_strategy, len(clients))
+    # Resolve per-client DSL list, entry steps, order, source label, and the level that answered.
+    per_client_dsl, steps, order, dsl_source, level = resolve_combat(machine, use_default_strategy, len(clients))
 
     enemy_display = repr(enemy_name) if enemy_name else "(closest)"
     machine.log(f"handle_combat: enemy={enemy_display}, DSL source={dsl_source!r}")
@@ -224,54 +227,8 @@ async def run(machine, clients: list, params: dict) -> str:
     async def find_target(client):
         return await _find_target(client, enemy_name)
 
-    if combat_order:
-        machine.log(f"Entering combat sequentially: order={combat_order}", logging.DEBUG)
-        # Everyone after the first walks at once to wait its turn short of the fight, while the
-        # first starts it, so each one's turn is a short step in rather than the whole walk.
-        present = list(dict.fromkeys(n for n in combat_order if 1 <= n <= len(clients)))
-        waits = {
-            n: asyncio.create_task(wait_turn_near(machine, clients[n - 1], n - 1, targets[n - 1])) for n in present[1:]
-        }
-        try:
-            for client_num in combat_order:
-                idx = client_num - 1  # user-facing 1-based → 0-based list index
-                if idx < 0 or idx >= len(clients):
-                    machine.log(
-                        f"combat_order: skipping client {client_num} — not connected (have {len(clients)} client(s))",
-                        logging.DEBUG,
-                    )
-                    continue
-                if (wait := waits.pop(client_num, None)) is not None:
-                    await wait
-                if not await join_fight(
-                    machine, clients[idx], idx, fight, ENTER_COMBAT_TIMEOUT, find_target=find_target
-                ):
-                    machine.log(
-                        f"FAILURE: client {client_num} did not enter combat within {ENTER_COMBAT_TIMEOUT}s",
-                        logging.WARNING,
-                    )
-                    return "FAILURE"
-        finally:
-            for wait in waits.values():
-                wait.cancel()
-            await asyncio.gather(*waits.values(), return_exceptions=True)
-    else:
-        # 4. Walk all clients to their targets, aiming again until in combat
-        machine.log("Walking all clients to the target (aiming again until in combat)…", logging.DEBUG)
-        results = await asyncio.gather(
-            *[
-                join_fight(machine, c, i, fight, ENTER_COMBAT_TIMEOUT, find_target=find_target)
-                for i, c in enumerate(clients)
-            ]
-        )
-        if not all(results):
-            not_in_battle = [i for i, ok in enumerate(results) if not ok]
-            machine.log(f"Clients not in battle at timeout: {not_in_battle}", logging.DEBUG)
-            machine.log(
-                f"FAILURE: timed out after {ENTER_COMBAT_TIMEOUT}s waiting for clients to enter combat",
-                logging.WARNING,
-            )
-            return "FAILURE"
+    if not await _walk_in(machine, clients, targets, steps, fight, find_target):
+        return "FAILURE"
 
     # A Together bot's players should be in one fight now. If they are not -- one on
     # another realm after all, or pulled into a second duel -- the fights are finished
@@ -291,7 +248,7 @@ async def run(machine, clients: list, params: dict) -> str:
         list(range(1, len(clients) + 1)),
         time_limit=time_limit,
         log=machine.log,
-        order=combat_order,
+        order=order,
     )
     for number, exc in fought.errors:
         machine.log(f"P{number}: combat raised {exc!r}", logging.WARNING)
@@ -352,6 +309,62 @@ def _report_flee(machine, level, source: str) -> None:
             logging.WARNING,
         )
     machine.note_fight_fled(state_id, level)
+
+
+async def _walk_in(machine, clients: list, targets: list, steps: list, fight: FightCenter, find_target) -> bool:
+    """Walk the players into the fight by the duel's entry *steps*, a step's players at once. False on a failure, logged.
+
+    Everyone in a step after the first walks at once to wait its turn short of the fight,
+    while the steps before it go in, so each one's turn is a short step in rather than the
+    whole walk. A step's round is not walked yet (#351): the step goes in its turn.
+    """
+    if len(steps) > 1:
+        machine.log(f"Entering combat in steps: {format_entry(steps)}", logging.DEBUG)
+    else:
+        machine.log("Walking all clients to the target (aiming again until in combat)…", logging.DEBUG)
+    for step in steps:
+        if step.round:
+            machine.log(
+                f"{format_players(step.players)} would join in round {step.round}; joining in its turn until"
+                " join rounds are walked",
+                logging.DEBUG,
+            )
+    waits = {
+        n: asyncio.create_task(wait_turn_near(machine, clients[n - 1], n - 1, targets[n - 1]))
+        for step in steps[1:]
+        for n in step.players
+    }
+    try:
+        for step in steps:
+            for n in step.players:
+                if (wait := waits.pop(n, None)) is not None:
+                    await wait
+            results = await asyncio.gather(
+                *[
+                    join_fight(machine, clients[n - 1], n - 1, fight, ENTER_COMBAT_TIMEOUT, find_target=find_target)
+                    for n in step.players
+                ]
+            )
+            if all(results):
+                continue
+            if len(step.players) == 1:
+                machine.log(
+                    f"FAILURE: client {step.players[0]} did not enter combat within {ENTER_COMBAT_TIMEOUT}s",
+                    logging.WARNING,
+                )
+            else:
+                not_in_battle = [n - 1 for n, ok in zip(step.players, results) if not ok]
+                machine.log(f"Clients not in battle at timeout: {not_in_battle}", logging.DEBUG)
+                machine.log(
+                    f"FAILURE: timed out after {ENTER_COMBAT_TIMEOUT}s waiting for clients to enter combat",
+                    logging.WARNING,
+                )
+            return False
+    finally:
+        for wait in waits.values():
+            wait.cancel()
+        await asyncio.gather(*waits.values(), return_exceptions=True)
+    return True
 
 
 async def _players_without_mana(clients: list) -> list[int]:

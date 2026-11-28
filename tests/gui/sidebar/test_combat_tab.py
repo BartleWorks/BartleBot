@@ -31,7 +31,13 @@ from bartleby.shared.combat_defaults import (
     TeamSize,
 )
 from bartleby.shared.preferences import PreferenceStore
-from bartleby.shared.strategy_models import DeckData, DuelCombatStrategy, PlayerAssignment, PlayerCombatStrategy
+from bartleby.shared.strategy_models import (
+    DeckData,
+    DuelCombatStrategy,
+    PlayerAssignment,
+    PlayerCombatStrategy,
+    one_at_a_time,
+)
 from PyQt6.QtWidgets import QInputDialog, QMessageBox, QScrollArea
 
 from bartlebot.bot.schema import BotConfig, StateModel
@@ -2113,12 +2119,12 @@ def test_a_deck_card_s_pill_still_reads_its_slot(qapp):
     assert tab._decks_section.card(1)._name.text() == "P1"
 
 
-def test_the_combat_order_is_drawn_as_pills_in_order(qapp):
+def test_the_order_is_drawn_as_pills_in_order(qapp):
     dcs = DuelCombatStrategy(
         name="Ordered",
         min_players=2,
         max_players=2,
-        combat_order=[2, 1],
+        entry=one_at_a_time([2, 1]),
         player_assignments=[PlayerAssignment(players=[1, 2], dsl="x")],
     )
     panel = StrategyPanel()
@@ -2146,7 +2152,7 @@ def test_pills_are_colored_by_slot_not_by_position(qapp):
         name="Ordered",
         min_players=2,
         max_players=2,
-        combat_order=[2, 1],
+        entry=one_at_a_time([2, 1]),
         player_assignments=[PlayerAssignment(players=[2], dsl="x")],
     )
     panel = StrategyPanel()

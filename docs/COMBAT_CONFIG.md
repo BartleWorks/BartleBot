@@ -193,7 +193,7 @@ core's `bartleby/shared/combat_defaults.py`, which imports no product.
 | Default Support | player | the support ladder (below): attacks in round 1 of a mob fight or once P1 is dead, and otherwise buffs P1 and traps the boss, casts a global and then a negative aura on the boss, and passes. It never heals or shields |
 | Default Guardian Support (`SHIPPED_GUARDIAN_SUPPORT_ID`) | player | heals, shields and keeps a survival aura up, P1 first, then plays the support ladder (below). No duel links it |
 | Default Solo Duel (`SHIPPED_SOLO_DUEL_ID`) | duel | one player: P1 runs Default |
-| Default Team Duel (`SHIPPED_TEAM_DUEL_ID`) | duel | two to four players: P1 runs Default Team Hitter, P2 to P4 run Default Support, combat order 4, 3, 2, 1 |
+| Default Team Duel (`SHIPPED_TEAM_DUEL_ID`) | duel | two to four players: P1 runs Default Team Hitter, P2 to P4 run Default Support, entering P4, P3, P2 and P1 one at a time |
 | Default Team Duel (Everyone Attacks) (`SHIPPED_EVERYONE_ATTACKS_DUEL_ID`) | duel | two to four players: P1 to P4 run Default Team Hitter |
 
 `LAST_RESORT_DSL` is also what a fight runs when no file can be read at all. The two
@@ -222,25 +222,23 @@ started (`docs/AMBIENT_COMBAT.md`), players fill the seats in whatever order the
 the one pulled in first, then helpers as their teleports and ports land. wizsprinter counts
 `ally(last)` by seat, so until Stage 4 Default Support's blade would have landed on whoever
 joined last, and an ambient fight ran Everyone Attacks instead. Now core's runner hands
-wizsprinter the duel's combat order, as player numbers turned into the players' ids each
-round (`CombatRun(order=)`, wizsprinter's `team_order`), and `ally(-N)` counts through it.
-So `ally(last)` is P1 however the team sat, and an ambient fight runs Default Team Duel at
-level 4, its label saying "the shipped Team default for an ambient fight". What the order
-can't fix is the casting order, which is still the seats': a P1 that sat first casts before
-its supports, so their blades wait on it for its next hit. A node's fight walks its players
-in in combat order (`handle_combat`), so there the seats and the order agree; `run_fight`
-gets the order too, for a seat that came out of it.
+wizsprinter the duel's order, which `ally(-N)` counts through (*Stagger joining*, below). So
+`ally(last)` is P1 however the team sat, and an ambient fight runs Default Team Duel at
+level 4, its label saying "the shipped Team default for an ambient fight". A P1 that sat
+first still casts before its supports, so their blades wait on it for its next hit. A
+node's fight walks its players in by the duel's entry (`handle_combat`), so there the seats
+and the order agree; `run_fight` gets the order too, for a seat that came out of it.
 
 **What a support does** (#218, Stages 3 and 6). A support never spends a buff meant for
-the hitter, and Default Support does nothing else: it never heals or shields. Combat
-order 4, 3, 2, 1 has the supports cast before P1, so a support that hits a trapped
+the hitter, and Default Support does nothing else: it never heals or shields. Entering
+P4, P3, P2 and P1 one at a time has the supports cast before P1, so a support that hits a trapped
 boss spends the Feint P1 was meant to hit through. Default Support's lines, first that
 can cast wins:
 
 1. Enchant ahead (below).
 2. Round 1 of a mob fight only: AoE, then single-target damage.
 3. `?(ally(last).health == 0)`: AoE, then single-target damage. `ally(last)` is P1
-   under combat order 4, 3, 2, 1, and the team list keeps the dead, so it stays P1. The
+   when P1 enters last, and the team list keeps the dead, so it stays P1. The
    gate reads `health`, the participant's own, and never `is_dead`, which reads the game
    stats' hit points: wizsprinter's targeting has found those still reading alive for a
    killed enemy.
@@ -426,7 +424,7 @@ shipping an older set never mixes items with this one's.
 Each fight's duel strategy comes from the most tailored of four levels that has one and
 fits the team, resolved when the fight starts. `combat/combat_resolution.py` holds them,
 and `resolve_combat()` in `bartlebot/nodes/combat_runner.py` wraps it, returning
-`(per_client_dsl, combat_order, source_label)`.
+a `ResolvedCombat`: the DSL per slot, the duel's entry steps and order for the players connected (*Stagger joining*), the source label and the level.
 
 | level | `Level` | where it lives | what answers |
 |---|---|---|---|
@@ -473,6 +471,61 @@ first node, naming the run's sources fight by fight with fights that share one g
 log a wizard name. The label is the older precedent for the logging `BotMachine.get_option`
 does; see `docs/BOT_OPTIONS.md`.
 
+## Stagger joining (#337)
+
+How a duel's players walk into its fight is its **entry**, `DuelConfig.entry` in core's
+`shared/strategy_models.py`: a list of steps run in sequence, each
+`{"players": [...], "round": N}`, with the round left out while it is 0. A step's players walk
+in together, and a step with a round, 1 to `MAX_JOIN_ROUND` (5), joins during that round's
+planning phase. The same field serves a library duel and one a Bot Combat Strategy owns.
+
+| | stored | how they walk in |
+|---|---|---|
+| everyone at once (Simultaneous) | no entry, and nothing else | one step of everyone connected |
+| one at a time, Default Team Duel's | `[{"players": [4]}, {"players": [3]}, {"players": [2]}, {"players": [1]}]` | P4, then P3, then P2, then P1 |
+| three at once, then P4 in round 2 | `[{"players": [1, 2, 3]}, {"players": [4], "round": 2}]` | P1–P3 in any order, then P4 |
+
+**Every reader asks the model, never the list.** `entry_steps(n)` is the steps for the *n*
+players connected, the others left out and an empty step dropped; `team_order(n)` is those
+steps flattened when each holds one player, else None, and None with no entry, so the seats
+decide; `starters(n)` is the first step's players when it joins with the team. A duel
+`accepts(n)` only with a starter, since somebody has to start the fight, so levels 2 to 4
+pass one with none over, as they pass over one of the wrong size, and `shortfall_text` says
+"starts nobody with the team". A hand-edited entry still opens: `repair_entry` drops a player
+out of range or named twice and an empty step, puts a round out of range at 0, sorts the
+steps stably by round, gives a player no step names a step of its own after the others with
+the team, and stores one step of everyone as no entry, so Simultaneous stays Simultaneous when
+the player count changes.
+
+**What wizsprinter is handed.** Core's runner passes it the duel's order as player numbers,
+turned into the players' ids each round (`CombatRun(order=)`, wizsprinter's `team_order`), and
+`ally(-N)` counts through that rather than the seats. The order is `team_order(n)`
+(`resolve_combat` returns it beside the steps), so `ally(last)` is P1 under Default Team Duel
+however the team sat. A step of several players hands over no order: they sit in whatever
+order they arrive, and the seats decide, so a slot strategy there gets the `slot_order` notice
+below. What the order can't fix is the casting order, which is still the seats'.
+
+**Handle Combat walks the steps** (`handle_combat._walk_in`). A step's players walk at once,
+aiming again until all are in battle, and the next step starts once they are. Everyone in a
+later step walks at once to wait its turn `FIGHT_HOLD` short of the fight
+(`combat_runner.wait_turn_near`), so its turn is a short step in. A step's round is not
+walked yet: until Stage 2 (#351) it is logged at DEBUG and the step goes in its turn. A player
+above a duel's `max_players`, which only a pick run anyway can have, is in no step, as no
+combat order named one; Stage 2 decides what it should do. An ambient fight's players join as
+they always have, and only its order comes from the duel's entry (`docs/AMBIENT_COMBAT.md`).
+
+**Format 2, and the one migration.** The entry replaced `combat_order`, and every duel file is
+written in format 2 (`DUEL_FORMAT`), so a build that knows only format 1 opens one read-only
+rather than saving over it without its entry. From this build on, a duel a Bot Combat Strategy
+owns in a newer format is read-only too, and the strategy holding it is not saved
+(`save_bot_strategy`, and the working set's commit). There is no converter at load time:
+`tools/migrate_duel_entry.py` rewrote every duel there was once, the shipped six, the two in
+the author's shared library and the fifteen owned by Bot Combat Strategies, each through its
+model's `save` and with no history entry, checking that every team size it takes walks in as
+before. A file it missed loads with no entry, so its players enter at once, and logs a WARNING
+naming the duel and its file. Released builds before this one exempt an owned duel from the
+format check, so one of them saving a Bot Combat Strategy drops its duels' entries.
+
 ## Before a run: faults and notices (#207)
 
 `combat_warnings.check_combat` sorts what it finds into two tiers, `CombatCheck(faults,
@@ -511,12 +564,13 @@ The notices, grouped so that a setup says each thing once rather than once per f
 - `fallbacks`: fights that fall past level 1, grouped by the duel they run and the level
   that answered: "Every fight runs duel strategy 'Default Team Duel' (the shipped Team
   default; this bot has no Bot Combat Strategy).";
-- `slot_order`: each duel a fight reaches with no combat order whose player strategy aims at
-  a slot, `ally(last)` or `ally(0)` (#212). The team lists players in the order they
-  joined, and with Simultaneous entry that is whatever order they arrived in, so a support's
-  blade on `ally(last)` lands on a different player each fight. It runs, so it is no fault,
-  and it may be meant, but it is logged at WARNING rather than INFO. A duel with room for
-  one player, or with any combat order, never gets it. `slot_order` finds the slots, and the
+- `slot_order`: each duel a fight reaches whose player strategy aims at a slot,
+  `ally(last)` or `ally(0)`, while its entry walks several players in together, everyone at
+  once included (#212). The team lists players in the order they joined, and players who
+  walk in together arrive in whatever order they do, so a support's blade on `ally(last)`
+  lands on a different player each fight. It runs, so it is no fault, and it may be meant,
+  but it is logged at WARNING rather than INFO. A duel with room for one player, or one
+  walking every player in one at a time, never gets it. `slot_order` finds the slots, and the
   same sentence is the duel's health (`HealthStatus.SLOT_ORDER`): a ⚠ in the warning color
   on its card and the Combat tab, and a line under Combat Order in the duel editor.
 

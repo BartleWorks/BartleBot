@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from bartleby.shared.strategy_library import StrategyKind
-from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerCombatStrategy
+from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerCombatStrategy, one_at_a_time
 
 from bartlebot.combat.bot_strategy_models import BotCombatStrategy, FightRef, StateAssignment
 from bartlebot.combat.strategy_store import (
@@ -74,11 +74,11 @@ def test_delete_nonexistent_player_strategy_is_noop(tmp_path: Path):
 
 
 def test_save_load_duel_strategy(tmp_path: Path):
-    dcs = DuelCombatStrategy(name="Boss Fight", combat_order=[2, 1])
+    dcs = DuelCombatStrategy(name="Boss Fight", max_players=2, entry=one_at_a_time([2, 1]))
     save_duel_strategy(dcs, tmp_path)
     loaded = load_duel_strategy(dcs.id, tmp_path)
     assert loaded.id == dcs.id
-    assert loaded.combat_order == [2, 1]
+    assert loaded.entry == one_at_a_time([2, 1])
 
 
 def test_list_duel_strategies_empty(tmp_path: Path):
@@ -332,3 +332,21 @@ def test_rekeying_saves_nothing_when_no_fight_is_renamed(tmp_path: Path):
     save_bot_strategy(bcs, tmp_path)
 
     assert rekey_bot_strategy_states("bot-1", {"state_9": "state_3"}, tmp_path) == 0
+
+
+def test_a_bot_strategy_owning_a_duel_in_a_newer_format_is_never_saved(tmp_path: Path, caplog):
+    """The models drop what they don't know, so writing it would lose the newer duel's fields (#337)."""
+    from bartleby.shared.strategy_models import DUEL_FORMAT  # noqa: PLC0415
+
+    bcs = BotCombatStrategy(name="Farm", bot_id="b1")
+    save_bot_strategy(bcs, tmp_path)
+    (path,) = (tmp_path / "bot_strategies").glob("*.json")
+    before = path.read_bytes()
+    bcs.duel_strategies = [DuelCombatStrategy(name="From the future", format=DUEL_FORMAT + 1)]
+    bcs.description = "edited"
+
+    with caplog.at_level("WARNING"):
+        save_bot_strategy(bcs, tmp_path)
+
+    assert path.read_bytes() == before
+    assert "'From the future' was saved by a newer version" in caplog.text

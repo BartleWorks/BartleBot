@@ -4,7 +4,13 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bartleby.shared.combat_defaults import LAST_RESORT_DSL, SHIPPED_DEFAULT_SUPPORT_ID, SHIPPED_TEAM_HITTER_ID
-from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerAssignment, PlayerCombatStrategy
+from bartleby.shared.strategy_models import (
+    DuelCombatStrategy,
+    EntryStep,
+    PlayerAssignment,
+    PlayerCombatStrategy,
+    one_at_a_time,
+)
 
 from bartlebot.bot.schema import BotConfig, StateModel
 from bartlebot.combat import strategy_store
@@ -43,7 +49,7 @@ def _patch_active_strategy(bot_id: str, bcs_id: str | None):
 def test_no_bot_config_returns_builtin_default():
     machine = FakeMachine()
     machine.bot_config = None
-    dsls, order, source, _level = resolve_combat(machine, True, 2)
+    dsls, _steps, order, source, _level = resolve_combat(machine, True, 2)
     assert dsls == [LAST_RESORT_DSL, LAST_RESORT_DSL]
     assert order == []
 
@@ -51,11 +57,12 @@ def test_no_bot_config_returns_builtin_default():
 def test_no_active_strategy_runs_the_shipped_team_default():
     machine = _make_machine()
     with _patch_active_strategy("bot-1", None):
-        dsls, order, source, _level = resolve_combat(machine, True, 2)
+        dsls, _steps, order, source, _level = resolve_combat(machine, True, 2)
     hitter = strategy_store.load_player_strategy(SHIPPED_TEAM_HITTER_ID).dsl
     support = strategy_store.load_player_strategy(SHIPPED_DEFAULT_SUPPORT_ID).dsl
     assert dsls == [hitter, support]
-    assert order == [4, 3, 2, 1]
+    # The order for the two connected: the duel's 4, 3, 2, 1 with the players not there left out.
+    assert order == [2, 1]
     assert source == (
         "duel strategy 'Default Team Duel' (the shipped Team default; this bot has no Bot Combat Strategy)"
     )
@@ -63,17 +70,17 @@ def test_no_active_strategy_runs_the_shipped_team_default():
 
 def test_an_ambient_fight_with_no_active_strategy_runs_default_team_duel_in_its_order():
     with _patch_active_strategy("bot-1", None):
-        dsls, order, source, _level = resolve_combat(_make_machine(), True, 3, ambient=True)
+        dsls, _steps, order, source, _level = resolve_combat(_make_machine(), True, 3, ambient=True)
     hitter = strategy_store.load_player_strategy(SHIPPED_TEAM_HITTER_ID).dsl
     support = strategy_store.load_player_strategy(SHIPPED_DEFAULT_SUPPORT_ID).dsl
     assert dsls == [hitter, support, support]
-    assert order == [4, 3, 2, 1]
+    assert order == [3, 2, 1]
     assert "'Default Team Duel' (the shipped Team default for an ambient fight" in source
 
 
 def test_no_active_strategy_runs_the_shipped_solo_default_with_one_client():
     with _patch_active_strategy("bot-1", None):
-        dsls, _order, source, _level = resolve_combat(_make_machine(), True, 1)
+        dsls, _steps, _order, source, _level = resolve_combat(_make_machine(), True, 1)
     assert dsls == [LAST_RESORT_DSL]
     assert "'Default Solo Duel' (the shipped Solo default" in source
 
@@ -84,7 +91,7 @@ def test_missing_bcs_file_returns_builtin_default(tmp_path: Path):
         _patch_active_strategy("bot-1", "nonexistent-uuid"),
         patch("bartlebot.combat.strategy_store.load_bot_strategy", side_effect=FileNotFoundError),
     ):
-        dsls, order, source, _level = resolve_combat(machine, True, 1)
+        dsls, _steps, order, source, _level = resolve_combat(machine, True, 1)
     assert dsls == [LAST_RESORT_DSL]
     assert order == []
 
@@ -97,7 +104,7 @@ def test_no_dcs_id_returns_builtin_default(tmp_path: Path):
         _patch_active_strategy("bot-1", bcs.id),
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
     ):
-        dsls, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=1)
+        dsls, _steps, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=1)
     assert dsls == [LAST_RESORT_DSL]
     assert order == []
 
@@ -113,7 +120,7 @@ def test_full_resolution(tmp_path: Path):
     pcs2 = PlayerCombatStrategy(name="P2 DSL", dsl="trap @ enemy")
     dcs = DuelCombatStrategy(
         name="Boss",
-        combat_order=[2, 1],
+        entry=one_at_a_time([2, 1]),
         player_assignments=[
             PlayerAssignment(players=[1], player_combat_strategy_id=pcs1.id),
             PlayerAssignment(players=[2], player_combat_strategy_id=pcs2.id),
@@ -133,7 +140,7 @@ def test_full_resolution(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
         patch("bartlebot.combat.strategy_store.load_player_strategy", side_effect=[pcs1, pcs2]),
     ):
-        dsls, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
+        dsls, _steps, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
 
     assert dsls[0] == "blade @ self"
     assert dsls[1] == "trap @ enemy"
@@ -145,7 +152,7 @@ def test_full_resolution_inline_dsl_skips_store(tmp_path: Path):
     """Inline assignments resolve without ever touching the PCS store."""
     dcs = DuelCombatStrategy(
         name="Inline Boss",
-        combat_order=[1, 2],
+        entry=one_at_a_time([1, 2]),
         player_assignments=[
             PlayerAssignment(players=[1], dsl="blade @ self"),
             PlayerAssignment(players=[2], dsl="trap @ enemy"),
@@ -161,7 +168,7 @@ def test_full_resolution_inline_dsl_skips_store(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
         patch("bartlebot.combat.strategy_store.load_player_strategy", load_pcs),
     ):
-        dsls, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
+        dsls, _steps, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
 
     assert dsls == ["blade @ self", "trap @ enemy"]
     assert order == [1, 2]
@@ -188,7 +195,7 @@ def test_mixed_inline_and_linked_assignments(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
         patch("bartlebot.combat.strategy_store.load_player_strategy", load_pcs),
     ):
-        dsls, _order, _source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
+        dsls, _steps, _order, _source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
 
     assert dsls == ["inline_dsl", "shared_dsl"]
     load_pcs.assert_called_once()
@@ -206,7 +213,7 @@ def test_empty_inline_dsl_falls_back_to_builtin(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
     ):
-        dsls, _order, _source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=1)
+        dsls, _steps, _order, _source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=1)
 
     assert dsls[0] == LAST_RESORT_DSL
 
@@ -244,7 +251,7 @@ def test_state_assignment_used_when_use_default_false(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_duel_strategy", side_effect=_load_dcs),
         patch("bartlebot.combat.strategy_store.load_player_strategy", side_effect=_load_pcs),
     ):
-        dsls, order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
+        dsls, _steps, order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
 
     assert dsls[0] == "state_dsl"
 
@@ -265,7 +272,7 @@ def test_unassigned_player_falls_back_to_builtin():
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
         patch("bartlebot.combat.strategy_store.load_player_strategy", return_value=pcs),
     ):
-        dsls, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
+        dsls, _steps, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
 
     assert dsls[0] == "p1_dsl"  # P1 assigned
     assert dsls[1] == LAST_RESORT_DSL  # P2 unassigned → fallback
@@ -295,7 +302,7 @@ def test_missing_pcs_file_uses_builtin_for_that_player():
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
         patch("bartlebot.combat.strategy_store.load_player_strategy", side_effect=_load_pcs),
     ):
-        dsls, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
+        dsls, _steps, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=2)
 
     assert dsls[0] == "p1_dsl"
     assert dsls[1] == LAST_RESORT_DSL
@@ -315,7 +322,7 @@ def test_an_unset_default_falls_back_to_builtin(tmp_path: Path):
         _patch_active_strategy("bot-1", bcs.id),
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
     ):
-        dsls, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=1)
+        dsls, _steps, order, source, _level = resolve_combat(machine, use_default_strategy=True, num_clients=1)
 
     assert dsls == [LAST_RESORT_DSL]
     assert order == []
@@ -345,7 +352,7 @@ def test_an_unlinked_state_assignment_falls_back_to_bcs_default(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs_default),
     ):
-        dsls, _order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
+        dsls, _steps, _order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
 
     assert dsls[0] == "default_dsl"
     assert "default strategy" in source
@@ -377,7 +384,7 @@ def test_a_file_from_before_118_loads_with_its_inline_config_ignored(tmp_path: P
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
     ):
-        dsls, _order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
+        dsls, _steps, _order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
 
     assert dsls[0] == "linked_dsl"
     assert "Linked" in source
@@ -400,7 +407,7 @@ def test_a_fight_stored_under_another_state_id_is_found_by_its_enemy(tmp_path: P
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
         patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
     ):
-        dsls, _order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
+        dsls, _steps, _order, source, _level = resolve_combat(machine, use_default_strategy=False, num_clients=1)
 
     assert dsls == ["lamia_dsl"]
     assert "state assignment for 'state_20'" in source
@@ -422,7 +429,7 @@ def test_an_own_duel_wins_over_a_library_duel_with_the_same_id(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
         patch("bartlebot.combat.strategy_store.load_duel_strategy", load_dcs),
     ):
-        dsls, _order, source, _level = resolve_combat(_make_machine(), use_default_strategy=True, num_clients=1)
+        dsls, _steps, _order, source, _level = resolve_combat(_make_machine(), use_default_strategy=True, num_clients=1)
 
     assert dsls == ["own"]
     assert "'Own'" in source
@@ -448,7 +455,7 @@ def test_an_own_duel_links_an_own_player_strategy(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
         patch("bartlebot.combat.strategy_store.load_player_strategy", load_pcs),
     ):
-        dsls, _order, _source, _level = resolve_combat(
+        dsls, _steps, _order, _source, _level = resolve_combat(
             _make_machine(state="boss"), use_default_strategy=False, num_clients=1
         )
 
@@ -463,7 +470,7 @@ def test_no_duel_readable_anywhere_falls_back_to_the_builtin(tmp_path: Path):
         patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
         patch("bartlebot.combat.strategy_store.load_duel_strategy", side_effect=FileNotFoundError),
     ):
-        dsls, order, source, _level = resolve_combat(_make_machine(), use_default_strategy=True, num_clients=2)
+        dsls, _steps, order, source, _level = resolve_combat(_make_machine(), use_default_strategy=True, num_clients=2)
 
     assert dsls == [LAST_RESORT_DSL] * 2
     assert order == []
@@ -504,3 +511,40 @@ def test_nothing_to_resolve_comes_back_as_the_last_resort():
     assert resolve_combat(machine, True, 1).level is Level.LAST_RESORT
     with patch("bartlebot.combat.combat_resolution.resolve_fight", side_effect=RuntimeError("unreadable")):
         assert resolve_combat(_make_machine(), True, 1).level is Level.LAST_RESORT
+
+
+# ---------------------------------------------------------------------------
+# The duel's entry (#337)
+# ---------------------------------------------------------------------------
+
+
+def _resolved_for(dcs: DuelCombatStrategy, clients: int):
+    bcs = BotCombatStrategy(name="Farm", bot_id="bot-1", default_strategy_id=dcs.id)
+    with (
+        _patch_active_strategy("bot-1", bcs.id),
+        patch("bartlebot.combat.strategy_store.load_bot_strategy", return_value=bcs),
+        patch("bartlebot.combat.strategy_store.load_duel_strategy", return_value=dcs),
+    ):
+        return resolve_combat(_make_machine(bot_id="bot-1"), use_default_strategy=True, num_clients=clients)
+
+
+def test_the_duels_entry_comes_back_for_the_players_connected():
+    resolved = _resolved_for(DuelCombatStrategy(name="Team", entry=one_at_a_time([4, 3, 2, 1])), 2)
+
+    assert resolved.steps == one_at_a_time([2, 1])
+    assert resolved.order == [2, 1]
+
+
+def test_a_step_of_several_players_comes_back_with_no_order():
+    entry = [EntryStep(players=[1, 2, 3]), EntryStep(players=[4], round=2)]
+    resolved = _resolved_for(DuelCombatStrategy(name="Stagger", entry=entry), 4)
+
+    assert resolved.steps == entry
+    assert resolved.order == []
+
+
+def test_a_duel_with_no_entry_is_one_step_of_everyone_and_no_order():
+    resolved = _resolved_for(DuelCombatStrategy(name="All"), 3)
+
+    assert resolved.steps == [EntryStep(players=[1, 2, 3])]
+    assert resolved.order == []
