@@ -9,6 +9,8 @@ only, with Go back as its default:
   - the picked Bot Combat Strategy's file is missing, or a duel or player strategy it
     links is
   - a duel it uses needs more players than are connected (``min_players``)
+  - a duel it uses has nobody to start the fight for the players connected: the first step
+    for them joins late (``DuelConfig.starters``, epic #337)
   - a library duel links a strategy that belongs to the bot's own (#118)
   - a DSL that doesn't parse, anywhere this run could reach
 
@@ -20,7 +22,10 @@ go to the log and never to a dialog (``docs/COMBAT_CONFIG.md``, "Before a run").
 A slot-order notice is the third kind: a duel the run reaches whose player strategy aims
 at a slot, ``ally(last)`` or ``ally(0)``, while the duel has no combat order to fix who is
 in it (:mod:`bartleby.runtime.combat.slot_order`). It runs, so it is no fault, but it may not do
-what its author meant, so it is logged as a warning.
+what its author meant, so it is logged as a warning. A stagger notice is the same kind of
+warning, for what a late step costs a duel's strategies: a ``{K}`` line its player joins too
+late for, or ``ally(last)`` naming someone else until the late step joins
+(:func:`~bartleby.runtime.combat.strategy_summary.stagger_warnings`).
 
 The DSL check is the reason this runs before the bot starts. A syntax error otherwise
 surfaces inside SprintyCombat mid-fight, several minutes into a run.
@@ -33,7 +38,7 @@ from typing import TYPE_CHECKING
 
 from bartleby.runtime.combat.dsl import validate_dsl
 from bartleby.runtime.combat.strategy_summary import format_players as _format_players
-from bartleby.runtime.combat.strategy_summary import slot_order_warning
+from bartleby.runtime.combat.strategy_summary import slot_order_warning, stagger_warnings
 from bartleby.shared.strategy_models import DuelConfig
 
 from bartlebot.combat.bot_combat_strategy import StrategyLookup, own_players_of
@@ -69,22 +74,25 @@ def _short(uuid: str) -> str:
 class CombatCheck:
     """What :func:`check_combat` found. No faults and no notices means nothing to say.
 
-    The notices come in three kinds. ``unassigned`` names the exposed fights the pick's own
+    The notices come in four kinds. ``unassigned`` names the exposed fights the pick's own
     default covers; ``fallbacks`` names the fights that fall past level 1, grouped by duel
-    and level; ``slot_order`` names each duel whose slots a strategy aims at but nothing fixes.
-    The run-start line (``combat_resolution.describe_run``) says the same as ``fallbacks``,
-    so only ``unassigned`` and ``slot_order`` are logged before a run.
+    and level; ``slot_order`` names each duel whose slots a strategy aims at but nothing fixes;
+    ``stagger`` says what a late step costs each duel's strategies, one line each, for the
+    players connected. The run-start line (``combat_resolution.describe_run``) says the same
+    as ``fallbacks``, so only ``unassigned``, ``slot_order`` and ``stagger`` are logged before
+    a run.
     """
 
     faults: list[str] = field(default_factory=list)
     unassigned: list[str] = field(default_factory=list)
     fallbacks: list[str] = field(default_factory=list)
     slot_order: list[str] = field(default_factory=list)
+    stagger: list[str] = field(default_factory=list)
 
     @property
     def notices(self) -> list[str]:
         """Every kind of notice, the unassigned fights first."""
-        return [*self.unassigned, *self.fallbacks, *self.slot_order]
+        return [*self.unassigned, *self.fallbacks, *self.slot_order, *self.stagger]
 
 
 def check_combat(
@@ -130,6 +138,7 @@ def check_combat(
     check.unassigned.extend(_unassigned_notices(config, resolutions))
     check.fallbacks.extend(_fallback_notices(config, resolutions))
     check.slot_order.extend(_slot_order_notices(resolutions))
+    check.stagger.extend(_stagger_notices(resolutions, num_clients))
     return check
 
 
@@ -166,10 +175,27 @@ def _pick_faults(
                 f"{context_label} {config_label} requires ≥{duel_config.min_players} players "
                 f"but only {num_clients} client(s) are connected."
             )
+        elif num_clients <= duel_config.max_players and not duel_config.starters(num_clients):
+            faults.append(_no_starter_text(context_label, config_label, duel_config, num_clients))
 
         pcs_dsl = _load_linked_presets(duel_config, context_label, config_label, lookup, faults)
         _collect_dsls(duel_config, dsl_label, pcs_dsl, dsl_sources)
     return faults
+
+
+def _no_starter_text(context_label: str, config_label: str, duel: DuelConfig, num_clients: int) -> str:
+    """The fault for a duel whose first step for *num_clients* joins late, so nobody starts the fight.
+
+    Run anyway walks that step in with the team (``handle_combat._with_a_starter``).
+    """
+    steps = duel.entry_steps(num_clients)
+    joins = ", ".join(f"{_format_players(step.players)} in round {step.round}" for step in steps)
+    players = "player" if num_clients == 1 else "players"
+    who = "the player joins" if num_clients == 1 else "every player joins"
+    return (
+        f"{context_label} {config_label}: with {num_clients} {players} connected, {who} late "
+        f"({joins}), so nobody starts the fight."
+    )
 
 
 def _unassigned_notices(config: BotConfig | None, resolutions: dict[str | None, FightResolution]) -> list[str]:
@@ -222,6 +248,28 @@ def _slot_order_notices(resolutions: dict[str | None, FightResolution]) -> list[
         warning = slot_order_warning(duel, pcs_dsl)
         if warning:
             notices.append(f"Duel strategy '{duel.name}': {warning}")
+    return notices
+
+
+def _stagger_notices(resolutions: dict[str | None, FightResolution], num_clients: int) -> list[str]:
+    """One line per thing a late step costs a duel the run reaches, for the players connected.
+
+    A duel nobody starts the fight for gets none: that is a fault in a pick, and a level below
+    the pick passes the duel over (``DuelConfig.accepts``).
+    """
+    notices: list[str] = []
+    seen: set[str] = set()
+    for res in resolutions.values():
+        duel = res.duel
+        if duel is None or duel.id in seen:
+            continue
+        seen.add(duel.id)
+        pcs_dsl = {}
+        for pcs_id in duel.linked_pcs_ids():
+            pcs = res.lookup.player(pcs_id)
+            if pcs is not None:
+                pcs_dsl[pcs_id] = pcs.dsl
+        notices.extend(f"Duel strategy '{duel.name}': {line}" for line in stagger_warnings(duel, pcs_dsl, num_clients))
     return notices
 
 

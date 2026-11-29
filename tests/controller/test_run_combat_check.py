@@ -17,7 +17,13 @@ from unittest.mock import MagicMock
 import pytest
 from bartleby.shared.combat_defaults import PREFERENCE_KEYS, TeamSize
 from bartleby.shared.preferences import PreferenceStore
-from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerAssignment, PlayerCombatStrategy
+from bartleby.shared.strategy_models import (
+    DuelCombatStrategy,
+    EntryStep,
+    PlayerAssignment,
+    PlayerCombatStrategy,
+    one_at_a_time,
+)
 
 from bartlebot.bot.schema import BotConfig, StateModel
 from bartlebot.combat import strategy_store
@@ -131,7 +137,17 @@ def _library_links_own(world):
     return "belongs to this bot only"
 
 
-@pytest.mark.parametrize("make", [_broken_dsl, _missing_file, _missing_link, _too_few_players, _library_links_own])
+def _no_starter(world):
+    late = [EntryStep(players=[1], round=1), EntryStep(players=[2], round=2)]
+    _pick(world, default_strategy_id=_save_duel(world, "Boss", max_players=2, entry=late).id)
+    return (
+        "with 2 players connected, every player joins late (P1 in round 1, P2 in round 2), so nobody starts the fight"
+    )
+
+
+@pytest.mark.parametrize(
+    "make", [_broken_dsl, _missing_file, _missing_link, _too_few_players, _library_links_own, _no_starter]
+)
 def test_a_fault_opens_the_dialog_and_going_back_stops_the_run(world, make):
     expected = make(world)
 
@@ -164,7 +180,14 @@ def _your_default_does_not_fit(world):
     return "your Team default 'Four Box' takes 4 players, and 2 are connected"
 
 
-@pytest.mark.parametrize("make", [_no_pick, _only_a_default, _your_default_does_not_fit])
+def _your_default_has_no_starter(world):
+    # Passed over at level 3 as a duel of the wrong size is, and the run-start line says why.
+    late = [EntryStep(players=[1], round=1), EntryStep(players=[2], round=2)]
+    world.prefs.set(PREFERENCE_KEYS[TeamSize.TEAM], _save_duel(world, "Late Pair", max_players=2, entry=late).id)
+    return "your Team default 'Late Pair' starts nobody with the team when 2 are connected"
+
+
+@pytest.mark.parametrize("make", [_no_pick, _only_a_default, _your_default_does_not_fit, _your_default_has_no_starter])
 def test_a_notice_opens_no_dialog_and_is_logged_once(world, make, caplog):
     """Once across the check and the run-start line, which say the same of a fallback (epic #201 review, R4)."""
     expected = make(world)
@@ -177,3 +200,20 @@ def test_a_notice_opens_no_dialog_and_is_logged_once(world, make, caplog):
     assert world.shown == []
     logged = [r for r in caplog.records if r.levelno == logging.INFO and expected in r.getMessage()]
     assert len(logged) == 1
+
+
+def test_a_stagger_notice_opens_no_dialog_and_is_logged_once_as_a_warning(world, caplog):
+    hitter = "{1} any<damage & aoe> @ aoe\nany<damage> @ boss"
+    late = [*one_at_a_time([2]), EntryStep(players=[1], round=2)]
+    duel = _save_duel(
+        world, "Late Hitter", max_players=2, entry=late, player_assignments=[PlayerAssignment(players=[1], dsl=hitter)]
+    )
+    _pick(world, default_strategy_id=duel.id)
+
+    with caplog.at_level(logging.INFO, logger=run_module.__name__):
+        assert _Controller(2)._confirm_combat() is True
+
+    assert world.shown == []
+    expected = "Combat: Duel strategy 'Late Hitter': P1 joins in round 2, so its {1} line never runs."
+    logged = [r for r in caplog.records if r.getMessage() == expected]
+    assert [r.levelno for r in logged] == [logging.WARNING]

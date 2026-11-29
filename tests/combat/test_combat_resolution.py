@@ -637,3 +637,58 @@ def test_a_choice_linking_a_missing_player_strategy_says_so(roots):
     assert _notes(roots, TeamSize.TEAM, duel.id) == [
         "It links a player strategy that is missing, so those players fight with the built-in DSL."
     ]
+
+
+# ---------------------------------------------------------------------------
+# A duel nobody starts the fight for (epic #337, Stage 3)
+# ---------------------------------------------------------------------------
+
+
+def _late_pair(roots, name: str, *, shipped: bool = False) -> DuelCombatStrategy:
+    """Two players, both joining late: nobody starts the fight for a team of two."""
+    from bartleby.shared.strategy_models import EntryStep  # noqa: PLC0415
+
+    late = [EntryStep(players=[1], round=1), EntryStep(players=[2], round=2)]
+    return _duel(roots, name, shipped=shipped, max_players=2, entry=late)
+
+
+def test_the_pick_nobody_starts_for_is_used_and_says_so(roots, prefs):
+    """Its fault is the pre-run check's to show; Run anyway runs it, its first step with the team."""
+    late = _late_pair(roots, "Late Pair")
+    bcs = _bcs(roots, default_strategy_id=late.id)
+
+    res = _resolver(roots, prefs, 2, bcs.id).fight(None)
+
+    assert res.level is Level.PICK
+    assert "'Late Pair' starts nobody with the team when 2 are connected" in res.source_label
+
+
+def test_an_official_duel_nobody_starts_for_falls_to_level_three_and_says_why(roots, prefs):
+    late = _late_pair(roots, "Late Pair", shipped=True)
+    fits = _duel(roots, "Any", shipped=True)
+    _bcs(
+        roots,
+        "Author Set",
+        shipped=True,
+        default_strategy_id=fits.id,
+        state_assignments=[StateAssignment(duel_combat_strategy_id=late.id, state_ids=["s1"])],
+    )
+    mine = _duel(roots, "My Team")
+    prefs.set(PREFERENCE_KEYS[TeamSize.TEAM], mine.id)
+
+    res = _resolver(roots, prefs, 2, bot=_bot("s1")).fight("s1")
+
+    assert res.level is Level.YOUR_DEFAULT
+    assert res.duel.id == mine.id
+    assert "Official 'Late Pair' starts nobody with the team when 2 are connected" in res.source_label
+
+
+def test_your_default_nobody_starts_for_falls_to_the_shipped_default_and_says_why(roots, prefs):
+    late = _late_pair(roots, "Late Pair")
+    prefs.set(PREFERENCE_KEYS[TeamSize.TEAM], late.id)
+
+    res = _resolver(roots, prefs, 2).fight(None)
+
+    assert res.level is Level.SHIPPED_DEFAULT
+    assert res.duel.id == SHIPPED_TEAM_DUEL_ID
+    assert "your Team default 'Late Pair' starts nobody with the team when 2 are connected" in res.reasons
