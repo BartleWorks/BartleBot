@@ -607,21 +607,27 @@ them in then: some players start the fight, and the rest wait nearby and join du
 planning phase of the round the duel names. One field, a duel's entry, replaces its combat
 order, and every duel was migrated to it once. https://claude.ai/artifact/KGqLEgZrfWzcuVhTTfFfRu
 
-**In progress: Stage 1 has landed.**
+**Complete: all five stages landed by 2026-11-29.**
 
-| stage | issue | what | status |
-|---|---|---|---|
-| 1 | #350 | one entry list, migrated: `DuelConfig.entry` in format 2, every duel rewritten and every reader moved; core v0.16.0 | done |
-| 2 | #351 | staggered entry in Handle Combat: late steps wait near the fight and walk in at their round | planned |
-| 3 | #352 | before a run: the no-starter fault, and the two stagger notices | planned |
-| 4 | #353 | ambient fights stagger by their duel | planned |
-| 5 | #354 | the editor: joined chips and a round on each step | planned |
+| stage | issue | what |
+|---|---|---|
+| 1 | #350 | one entry list, migrated: `DuelConfig.entry` in format 2, every duel rewritten and every reader moved; core v0.16.0 |
+| 2 | #351 | staggered entry in Handle Combat: late steps wait near the fight and walk in at their round, `run_fight(joins=)` and `RoundHold`; core v0.17.0 |
+| 3 | #352 | before a run: the no-starter fault, and the stagger notices on the card, the Combat tab and in the log; core v0.17.1 |
+| 4 | #353 | ambient fights stagger by their duel, with `RoundHold` scoped by fight; core v0.17.2 |
+| 5 | #354 | the editor: a step's chips joined in one band, a round on each step, and the site guide; core v0.18.0 |
 
-`docs/COMBAT_CONFIG.md`, *Stagger joining*, is the feature as built. The game's rules it rests
-on are core's `docs/WIZARD101.md`, *Cheats and joining*: a stagger is legitimate, and joining
+`docs/COMBAT_CONFIG.md`, *Stagger joining*, is the feature as built, and
+`docs/AMBIENT_COMBAT.md` has its part in fights no node started. The game's rules it rests on
+are core's `docs/WIZARD101.md`, *Cheats and joining*: a stagger is legitimate, and joining
 during planning restarts the countdown while every card already chosen stays chosen.
 
-The rules every stage keeps:
+After it, each needing a plan of its own: BartleBuddy's followers staggering (BartleBuddy #53)
+and a late joiner's Official player strategy (#357), which waits on the live test. The stages'
+leftovers are the live test checklist (#355), the Combat tab's pills for joined steps (#356),
+and three flakes to mark: #358, core #51 and BartleBuddy #54.
+
+The rules every stage kept:
 
 - **Every bot, player strategy and deck file round-trips byte-identical**, and every duel, once
   migrated, does too.
@@ -630,7 +636,8 @@ The rules every stage keeps:
   walks to where it waits and walks in, and never ports.
 - **`ENTER_COMBAT_TIMEOUT` counts only the waits it was sized for**, never a walk or a round wait.
 - **Assemble shows no DSL**: a join round is chosen on the combat order, never typed.
-- **FightWatch's flee rules and the four resolution levels stay as they are.**
+- **The four resolution levels stay as they are**, and so do FightWatch's flee rules, except that
+  a player still to join counts as able to deal damage.
 - **Nothing writes a file on load or at run time.**
 
 ## BartleBuddy hardening
