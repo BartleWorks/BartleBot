@@ -9,8 +9,9 @@ The session lives in `bartlebot/bot/ambient_combat.py` (`AmbientSession`). The m
 detecting the fight, getting the running node out of the way, and acting on how the session ended.
 The fight itself is bartleby-core's, since BartleBuddy fights with it too (BartleBuddy #31, Stage 2):
 `bartleby.runtime.combat.fight` runs each player's combat and flees (`CombatRun`, `FightWatch`), and
-`bartleby.runtime.combat.hold` holds the first cast (`FirstCastHold`). Resolving the strategy and
-joining the fight stay BartleBot's, in `bartlebot/nodes/combat_runner.py`.
+`bartleby.runtime.combat.hold` holds the first cast (`FirstCastHold`) and a late helper's round
+(`RoundHold`). Resolving the strategy and joining the fight stay BartleBot's, in
+`bartlebot/nodes/combat_runner.py`.
 
 ## How the game behaves
 
@@ -101,17 +102,55 @@ Players are named by number in every log line (P1, P2), never by name.
    A center the walk cannot reach, or reaches without being taken in (an obstacle the fight
    cleared is still solid in the zone's map), marks the center blocked for the whole fight, and
    every later attempt walks to a player already in it instead (#157).
+
+   **A late helper waits for its round** (#353). An ambient fight staggers only by the duel it
+   resolves to: a helper in a step of that duel's entry with a round (`docs/COMBAT_CONFIG.md`,
+   *Stagger joining*) joins during that round's planning phase, and every other helper joins at
+   once, as above. A duel with no late step runs exactly as it always has.
+   - **One that walks** goes first to its hold point, `FIGHT_HOLD` short of the fight's published
+     center on the route a walk there would take (`combat_runner.wait_turn_near_spot`), or waits
+     where it stands when it is that near already. Then `combat_runner.join_late` watches the
+     fight through the players of ours already in it (core's `wait_for_planning`), never on a
+     timer, and walks it in at the first planning phase of its round or a later one: one that
+     reaches its hold point after its round's planning phase has ended walks in at the next.
+   - **One that ports** cannot wait short of the fight, since a port lands it at the fighter,
+     often in its circle. It waits where it stands, on another realm or in another zone, until
+     the team's port wave is done, so two waves never run at once. Then it watches the round
+     through the fighter's fight and ports in during it, joining as any porter does.
+   - **Pulled in before its round**, on the way or where it waits, it fights there: a join round
+     can't undo an entry. The same goes for a **fighter whose step is late**: it is already in,
+     and fights as it is, logged at DEBUG.
+   - **Only a helper waits.** A player in a late step that isn't helping (another realm in a
+     Separate bot, no port routes, a refused port) is never waited for, and neither is anyone in
+     a session that moves nobody (`may_move=False`). A player crash recovery relaunched joins at
+     once, whatever its step, so a player that can't get back in is known at once.
+   - **Called off** once a flee is called for, or once nobody of ours is in battle: walking onto a
+     circle being fled, or one a fight has left, would start a fight of its own. A late helper
+     that never got in goes where any helper that never got in goes after the fight.
 5. **Hold the fighter's first cast** until every helper for its fight is in or has given up, or
    `AMBIENT_HELP_HOLD` (20s) has passed since the **anchor**: the later of the fighter's first
    `planning` phase and the most recent join, since each join restarts the game's timer. If the
    phase cannot be read, the anchor is the detection. With no helpers the fight starts at once.
    Each fighter's hold is core's `FirstCastHold`, asked by `AmbientSession._released`.
+
+   **A late helper is no part of the first-cast hold.** Each round's casts wait for the late
+   helpers walking in during it, or due by it and still on their way to their hold point, under
+   core's `RoundHold` with the same 20s rule, held at the start of each planning phase before the
+   flee vote. The round hold is told which fight each player joins (`RoundHold(fight_of=)`, from
+   `FightCenter.fight_key`), so a late helper holds only its own fight: two fights are never in
+   step, and a fight on another realm, or a bystander's second fight, casts without waiting for
+   it. The session calls the hold's `joined` and `gave_up` itself, since it starts each combat
+   itself. Once the first-cast hold releases a fighter, the round hold is told when that round's
+   timer last started (`RoundHold.planning_began`), the later of the planning phase and the
+   joins it waited for: counting from its own first ask instead, the two holds in a row could
+   run past the game's 30s timer. A late player still to join counts as able to deal damage in
+   its own fight, so no round there counts toward fleeing until it is in or has given up.
 6. **Fight everyone in battle.** Until no client is in battle and every combat task is done, any
    client seen in battle gets its combat run with **its own slot's** strategy
    (`resolve_combat(..., num_clients=len(clients), ambient=True)` gives one per slot): a helper,
    a client that walked into the fight, a bystander pulled into a second one. Drops are polled
-   for every participant. Nothing here orders who joins, so the seats are whatever order the
-   players arrived in, but the run is handed the duel's order (`CombatRun(order=)`, its
+   for every participant. Only a late step orders who joins, so the seats are whatever order
+   the players arrived in, but the run is handed the duel's order (`CombatRun(order=)`, its
    entry's `team_order`: `docs/COMBAT_CONFIG.md`, *Stagger joining*), which wizsprinter counts
    `ally(last)` through. So a bot on the shipped defaults runs Default
    Team Duel, and its supports buff P1 wherever P1 sat; `docs/COMBAT_CONFIG.md` has the rest.

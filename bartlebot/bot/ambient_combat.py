@@ -9,10 +9,15 @@ running node and waits for the loop to park. Everything after that is here:
    fighter's realm -- unless the bot keeps its players to their own realms (Player Realms is
    Separate) or has no port routes. Then they are left where they are. A port that is
    refused leaves that player where it is too.
+   A helper in a late step of the duel the fight resolves to (#353) waits its round instead:
+   short of the fight if it walks, where it stands if it ports, and walks or ports in during
+   that round's planning phase, watching the fight through the players already in it.
 2. The fighter's first cast is **held** until its helpers are in, or have given up, or
    AMBIENT_HELP_HOLD has passed since the later of its first planning phase and the latest
    join (core's ``bartleby.runtime.combat.hold``). The game restarts its 30s planning timer
-   on every join, so the fighter still casts in round one.
+   on every join, so the fighter still casts in round one. A late helper is no part of that
+   hold: each round's cast waits for the late helpers walking in during it (core's
+   ``RoundHold``), and only for those joining its own fight.
 3. **Every client seen in battle** gets its combat run with its own slot's strategy, whatever
    brought it there: a helper, a client that walked in, a bystander pulled into a second fight.
 4. After a **won** fight, anyone low collects wisps, then helpers still in the zone they
@@ -47,7 +52,8 @@ from dataclasses import dataclass, field
 
 from bartleby.runtime.combat.dsl import parse_strategies
 from bartleby.runtime.combat.fight import CombatRun, FightEnd, FightResult
-from bartleby.runtime.combat.hold import FirstCastHold
+from bartleby.runtime.combat.hold import FirstCastHold, RoundHold
+from bartleby.runtime.combat.late_join import wait_for_planning
 from bartleby.runtime.timing import (
     AMBIENT_COMBAT_MAX_DURATION,
     ENTER_COMBAT_TIMEOUT,
@@ -116,6 +122,7 @@ class AmbientSession:
     rejoining: list = field(default_factory=list)
     node_strategy: bool | None = None
     helpers: dict = field(default_factory=dict)  # helper -> the fighter it helps
+    late: dict = field(default_factory=dict)  # helper -> the round its duel's entry has it join in
     starts: dict = field(default_factory=dict)  # helper -> _Start
     start_zones: dict = field(default_factory=dict)  # client -> zone at detection
     participants: list = field(default_factory=list)  # every client that fought, in order seen
@@ -166,7 +173,7 @@ class AmbientSession:
             resolved = combat_runner.resolve_combat(
                 machine, use_default_strategy=self.node_strategy, num_clients=len(clients)
             )
-        dsls, _steps, order, source, _level = resolved
+        dsls, steps, order, source, _level = resolved
         self._log(f"DSL source={source!r}", logging.DEBUG)
 
         zones = await asyncio.gather(*(_zone(c) for c in clients))
@@ -176,21 +183,41 @@ class AmbientSession:
         porters = await self._find_porters(apart)
         for fighter in self.fighters:
             await centers.publish(machine, fighter, self._slot[fighter])
+        self._find_late(steps)
 
+        # A late helper is waited for only in the fight it joins: two fights are never in step.
+        rounds = RoundHold(clock=self.clock, fight_of=lambda c: self._fight_of(centers, c)) if self.late else None
+        for helper, round_num in self.late.items():
+            rounds.expect(helper, round_num)
         # Its players sit in whatever order they arrive, so wizsprinter is handed the duel's order to count by.
-        run = CombatRun({c: self._slot[c] + 1 for c in clients}, machine.log, AMBIENT_COMBAT_MAX_DURATION, order=order)
+        run = CombatRun(
+            {c: self._slot[c] + 1 for c in clients},
+            machine.log,
+            AMBIENT_COMBAT_MAX_DURATION,
+            order=order,
+            round_hold=rounds,
+        )
         await run.identify()
         holds = {
-            f: FirstCastHold([h for h, hf in self.helpers.items() if hf is f], started=self._detected, clock=self.clock)
+            f: FirstCastHold(
+                [h for h, hf in self.helpers.items() if hf is f and h not in self.late],
+                started=self._detected,
+                clock=self.clock,
+            )
             for f in self.fighters
         }
-        ported = asyncio.create_task(self._port(porters)) if porters else None
-        joins = {
-            h: asyncio.create_task(self._port_and_join(h, ported, centers) if h in porters else self._join(h, centers))
-            for h in self.helpers
-        }
+        team_porters = [p for p in porters if p not in self.late]
+        ported = asyncio.create_task(self._port(team_porters)) if team_porters else None
+        joins = {}
+        for h in self.helpers:
+            if h in self.late:
+                joins[h] = asyncio.create_task(self._join_late(h, h in porters, ported, centers, rounds))
+            elif h in porters:
+                joins[h] = asyncio.create_task(self._port_and_join(h, ported, centers))
+            else:
+                joins[h] = asyncio.create_task(self._join(h, centers))
         try:
-            await self._fight(run, centers, dsls, holds, joins)
+            await self._fight(run, centers, dsls, holds, joins, rounds)
         finally:
             for task in joins.values():
                 task.cancel()
@@ -267,6 +294,38 @@ class AmbientSession:
         self._log(f"{self._names(apart)} {self._is(apart)} porting to {self._p(fighter)} to join the fight")
         return list(apart)
 
+    def _find_late(self, steps: list) -> None:
+        """Which helpers wait for a round to join in, by the duel's entry (#353), logged.
+
+        Only a helper has a join to wait with: a player in a late step that isn't helping is left
+        out, since waiting for it would hold every round. A relaunched player in crash recovery
+        joins at once, so a player that can't get back in is known at once. A fighter in a late
+        step is already in: a join round can't undo an entry.
+        """
+        rounds = {n: step.round for step in steps if step.round for n in step.players}
+        if not rounds:
+            return
+        for fighter in self.fighters:
+            if (round_num := rounds.get(self._slot[fighter] + 1)) is not None:
+                self._log(
+                    f"{self._p(fighter)} is in the fight already, though its step joins in round {round_num};"
+                    " it fights as it is",
+                    logging.DEBUG,
+                )
+        for helper in self.helpers:
+            round_num = rounds.get(self._slot[helper] + 1)
+            if round_num is not None and helper not in self.rejoining:
+                self.late[helper] = round_num
+        for round_num in sorted(set(self.late.values())):
+            joining = [h for h, r in self.late.items() if r == round_num]
+            self._log(f"{self._names(joining)} {self._is(joining)} to join in round {round_num}")
+
+    def _fight_of(self, centers, client):
+        """The fight *client* is in, else the one its fighter is in: the one it joins."""
+        if any(client in group for group in centers.groups()):
+            return centers.fight_key(client)
+        return centers.fight_key(self.helpers.get(client, client))
+
     async def _record_start(self, client) -> None:
         """Record where *client* stands, and how clear of mobs it is there, before it leaves to help."""
         position = await _position(client)
@@ -305,6 +364,9 @@ class AmbientSession:
             joined = await combat_runner.join_fight(
                 self.machine, helper, self._slot[helper], centers, ENTER_COMBAT_TIMEOUT
             )
+        return self._joined(helper, joined)
+
+    def _joined(self, helper, joined: bool) -> bool:
         if joined:
             self.joined_at[helper] = self.clock()
             self._log(f"{self._p(helper)} joined the fight")
@@ -312,9 +374,80 @@ class AmbientSession:
             self._log(f"{self._p(helper)} did not get into the fight", logging.DEBUG)
         return joined
 
-    async def _fight(self, run, centers, dsls: list[str], holds: dict, joins: dict) -> None:
-        """Start each client's combat once it is in battle, until no one is and every task is done."""
+    async def _join_late(self, helper, ports: bool, ported: asyncio.Task | None, centers, rounds: RoundHold) -> bool:
+        """Join *helper* in its round (#353), and tell *rounds* how it went: in, or given up.
+
+        One that walks waits short of the fight (``combat_runner.wait_turn_near_spot``) and
+        walks in through ``combat_runner.join_late``. One that ports waits where it stands, and
+        ports in during its round, after the team's port wave, so two waves never run at once.
+        Cancelled, once the fight is over or a flee is called for, it has given up.
+        """
+        joined = False
+        try:
+            if ports:
+                joined = await self._port_late(helper, ported, centers, rounds)
+            else:
+                joined = await self._walk_late(helper, centers, rounds)
+        finally:
+            if joined:
+                rounds.joined(helper)
+            else:
+                rounds.gave_up(helper)
+        return joined
+
+    async def _walk_late(self, helper, centers, rounds: RoundHold) -> bool:
+        index = self._slot[helper]
+        if (center := centers.center_for(helper)) is not None:
+            await combat_runner.wait_turn_near_spot(self.machine, helper, index, center)
+        end = await combat_runner.join_late(
+            self.machine, helper, index, centers, self.late[helper], ENTER_COMBAT_TIMEOUT, hold=rounds
+        )
+        if end is combat_runner.LateJoin.OVER:
+            return False
+        return self._joined(helper, end is combat_runner.LateJoin.JOINED)
+
+    async def _port_late(self, helper, ported: asyncio.Task | None, centers, rounds: RoundHold) -> bool:
+        if ported is not None:
+            # Shielded, as the team's porters await it: cancelling this join must not end their port.
+            await asyncio.shield(ported)
+        round_num = self.late[helper]
+        fighter = self.helpers[helper]
+        watching = asyncio.ensure_future(wait_for_planning(lambda: self._fight_members(centers, fighter), round_num))
+        pulled = asyncio.ensure_future(_until_in_battle(helper))
+        try:
+            await asyncio.wait({watching, pulled}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (watching, pulled):
+                task.cancel()
+        if pulled.done() and not pulled.cancelled():
+            await centers.publish(self.machine, helper, self._slot[helper])
+            self._log(f"{self._p(helper)} was pulled into a fight before round {round_num}; fighting it")
+            return self._joined(helper, True)
+        now = watching.result() if watching.done() and not watching.cancelled() else None
+        if now is None:
+            self._log(f"{self._p(helper)}: the fight ended before round {round_num}; it stays out")
+            return False
+        rounds.walking_in(helper, now)
+        late = "" if now == round_num else f" (it was due in round {round_num})"
+        self._log(f"{self._p(helper)} ports in during round {now}'s planning phase{late}")
+        if helper not in await self._port([helper]):
+            return False
+        return await self._join(helper, centers)
+
+    @staticmethod
+    def _fight_members(centers, fighter) -> list:
+        """Every player seen in *fighter*'s fight, itself included."""
+        return next((group for group in centers.groups() if fighter in group), [fighter])
+
+    async def _fight(self, run, centers, dsls: list[str], holds: dict, joins: dict, rounds: RoundHold | None) -> None:
+        """Start each client's combat once it is in battle, until no one is and every task is done.
+
+        A late helper's join still pending once nobody of ours is in battle, or once a flee is
+        called for, is called off: walking onto a circle a fight has left, or one being fled,
+        would start a fight of its own.
+        """
         await parse_strategies(dsls)
+        seeded: set = set()
         while True:
             if self.machine.is_stopped:
                 return
@@ -334,6 +467,9 @@ class AmbientSession:
                     continue
                 if client in holds and not await self._released(client, holds[client], joins):
                     continue
+                if client in holds and rounds is not None and client not in seeded:
+                    seeded.add(client)  # its first combat only: a later one is in a fight of its own
+                    await self._seed(client, holds[client], rounds)
                 await centers.publish(self.machine, client, self._slot[client])
                 if client not in self.participants:
                     self.participants.append(client)
@@ -342,6 +478,9 @@ class AmbientSession:
                 self._log(f"{self._p(client)} is fighting", logging.DEBUG)
             if run.check_time_limit():
                 return
+            if run.watch.fleeing or (run.tasks and not run.busy and not in_battle):
+                for helper in self.late:
+                    joins[helper].cancel()  # nobody walks in now; a join already done ignores it
             if not in_battle and not run.busy and all(task.done() for task in joins.values()):
                 return
             await asyncio.sleep(POLL_INTERVAL)
@@ -366,6 +505,22 @@ class AmbientSession:
         if await hold.ready(fighter, lambda helper: joins[helper].done(), self.joined_at) and hold.joining:
             self._log(f"{self._p(fighter)} starts casting", logging.DEBUG)
         return hold.released
+
+    async def _seed(self, fighter, hold: FirstCastHold, rounds: RoundHold) -> None:
+        """Tell *rounds* when *fighter*'s round began, as its first-cast hold saw it.
+
+        The round hold's first ask comes only once the first cast is released, so counting from
+        then, two holds in a row could run past the game's 30s timer. The timer restarts at every
+        join, so the anchor is the later of the planning phase and the latest join it waited for.
+        """
+        if hold.planning_at is None:
+            return
+        try:
+            round_num = int(await fighter.duel.round_num())
+        except Exception:
+            return
+        joins = [self.joined_at[h] for h in hold.joining if h in self.joined_at]
+        rounds.planning_began(round_num, max([hold.planning_at, *joins]), fighter)
 
     # ------------------------------------------------------------------ afterwards
 
@@ -535,6 +690,12 @@ async def _in_battle(client) -> bool:
         return await client.in_battle() is True
     except Exception:
         return False
+
+
+async def _until_in_battle(client) -> None:
+    """Return once *client* reads in battle. An unreadable read is no evidence of a fight."""
+    while not await _in_battle(client):
+        await asyncio.sleep(POLL_INTERVAL)
 
 
 async def _ratios(client) -> tuple[float, float]:

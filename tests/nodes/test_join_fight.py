@@ -109,6 +109,21 @@ async def test_a_center_is_never_shared_across_realms():
     elsewhere.walk_to.assert_not_awaited()
 
 
+async def test_a_fights_key_is_the_fight_a_client_is_in_or_would_join():
+    """What a RoundHold tells fights apart by (#353): shared in one fight, apart across two."""
+    machine = FakeMachine()
+    here, there, late = FakeClient(), FakeClient(), FakeClient()
+    for fighter in (here, there):
+        fighter.in_battle.return_value = True
+    fight = FightCenter(share=lambda a, b: (a is there) == (b is there))  # there is on a realm of its own
+    assert fight.fight_key(late) is None  # no fight yet
+
+    await fight.publish(machine, here, 0)
+    await fight.publish(machine, there, 1)
+
+    assert fight.fight_key(here) == fight.fight_key(late) != fight.fight_key(there)
+
+
 async def test_a_fights_members_are_those_on_the_clients_realm_but_itself():
     """What a late player watches the fight's round through (#351)."""
     machine = FakeMachine()

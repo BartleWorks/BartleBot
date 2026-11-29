@@ -134,7 +134,7 @@ async def run(machine, clients: list, params: dict) -> str:
          waits at its hold point for its round's planning phase, read through the
          players already in (combat_runner.join_late), and walks in then. Each join is
          handed to run_fight(joins=), which starts its combat as it gets in, and a
-         RoundHold holds the players already in for those walking in that round. The
+         RoundHold holds the players already in its fight for those walking in that round. The
          round wait counts toward max_duration, never toward ENTER_COMBAT_TIMEOUT. A
          fight that ends before a step's round leaves its players out, and the node's
          result is the fight's; a late player that could not get in fails the node once
@@ -257,7 +257,8 @@ async def run(machine, clients: list, params: dict) -> str:
         for step in steps[1:]
         for n in step.players
     }
-    hold = RoundHold()
+    # Each player waits only for those joining its own fight: in a split run the fights are never in step.
+    hold = RoundHold(fight_of=fight.fight_key)
     late: dict[int, asyncio.Task] = {}
     ends: dict[int, LateJoin] = {}
     try:
