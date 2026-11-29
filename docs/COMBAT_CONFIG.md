@@ -559,6 +559,27 @@ it ports, and joins as these late players do; every other helper joins at once. 
 already started, so a step with the team is any helper's usual join, and a fighter whose step
 is late fights as it is.
 
+**Edited on the chips** (#354, core's `CombatOrderWidget` and `shared/entry_edits.py`). The
+duel editor's Combat Order draws each step's players as chips on one band, everyone at once as
+one band of every chip, with no checkbox. A drop on a chip's middle joins its step and so its
+round; on a chip's edge, a gap or past an end it puts the player alone there, keeping its
+round. A click, or Space, Enter or the Menu key, opens a chip's menu: the step's round (With the
+team, Round 1 to Round 5), Walk in with, Walk in alone, and Move left and Move right, which
+Alt+Left and Alt+Right also do. A late step's leftmost chip wears an hourglass and its round.
+The row keeps an edit only in round order and with a starter for every team size from Min to
+Max players, asked of the model (`DuelConfig.unstarted`): a refused round is grayed out with the
+team size as its tooltip, and a refused drop does nothing. That is the decision's rule, "no
+round that leaves a team the duel accepts with no starter", checked directly. The card's
+shorthand ("the first step, or one after only players above Min") was wrong both ways: the first
+step can join late once another starts the fight (`[4][3][2][1]` with P4 at round 1 re-sorts to
+start with P3), and `[2][3][1]` with Min 1 lets P3 join late. A lower Min players, or a
+hand-edited file, can still leave a size with only late steps, and the line under Combat Order
+then says "This duel starts nobody with the team with 1 player.", leaving the rounds as they
+are. The round menu and the hourglass are core's `stagger`, on through `BotKindPage.stagger`,
+so BartleBuddy keeps a shared duel's rounds and shows none. The editor writes to the working
+copy like every other edit, so Cancel discards a join, a split or a round, and its dirtiness
+needs nothing new. The site's guide is `site/pages/guides/combat/joining-a-fight.md`.
+
 **Format 2, and the one migration.** The entry replaced `combat_order`, and every duel file is
 written in format 2 (`DUEL_FORMAT`), so a build that knows only format 1 opens one read-only
 rather than saving over it without its entry. From this build on, a duel a Bot Combat Strategy

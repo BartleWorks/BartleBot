@@ -50,6 +50,9 @@ nav = [
       "guides/making/subgraphs.md",
       "guides/making/sharing.md",
     ] },
+    { "Combat" = [
+      "guides/combat/joining-a-fight.md",
+    ] },
   ] },
   { "Reference" = [
     # The pages tools/build_site_reference.py writes, in the order

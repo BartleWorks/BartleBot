@@ -590,3 +590,25 @@ def test_a_duel_s_card_and_editor_say_what_a_late_step_costs(qapp, roots):
 
     assert page.card_for(duel.id)._warned
     assert "P1 joins in round 2, so its {1} line never runs." in page.editor.slot_warning
+
+
+def test_a_click_on_a_chip_sets_its_step_s_round_in_bartlebot_s_window(qapp, roots):
+    """Stage 5 of #337: BotKindPage.stagger turns the round menu on, and the edit is a working-set edit."""
+    from bartleby.qt.combat.combat_order_widget import WITH_THE_TEAM  # noqa: PLC0415
+    from bartleby.shared.strategy_models import EntryStep, one_at_a_time  # noqa: PLC0415
+
+    duel = DuelCombatStrategy(name="Team", min_players=2, max_players=4, entry=one_at_a_time([4, 3, 2, 1]))
+    save_duel_strategy(duel, roots[1])
+    ws = _ws(roots, _bcs())
+    dlg = _dialog(ws)
+    page = dlg.page(DUEL)
+    page.select(duel.id)
+    order = page.editor._order_widget
+    menu = order.menu_for(1)
+
+    assert [a.text() for a in menu.actions() if a.isCheckable()][0] == WITH_THE_TEAM
+    next(a for a in menu.actions() if a.text() == "Round 2").trigger()
+
+    assert ws.get(DUEL, duel.id).entry == [*one_at_a_time([4, 3, 2]), EntryStep(players=[1], round=2)]
+    assert order.chip_for(1).badge_round == 2
+    assert ws.changes().modified == [duel.id]

@@ -23,3 +23,7 @@ Read these in order to build a first bot from a blank one: it loops, and routes 
 - [Variables and conditions](making/variables-and-conditions.md): edges that read an option or a variable, and setting and watching variables.
 - [Subgraphs](making/subgraphs.md): using one, making one, choosing its inputs, and what changing one warns about.
 - [Sharing](making/sharing.md): exporting and importing share files, and what does and doesn't travel.
+
+## Combat
+
+- [Joining a fight](combat/joining-a-fight.md): who walks in together, a player who joins in a later round, and what BartleBot warns about.

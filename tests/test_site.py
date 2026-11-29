@@ -528,9 +528,22 @@ def test_the_making_bots_guides_are_a_section_after_running_bots_listed_under_a_
     guides = next(entry["Guides"] for entry in CONFIG["nav"] if isinstance(entry, dict) and "Guides" in entry)
     making = _page("guides/index.md").split("\n## Making bots\n", 1)
 
-    assert guides[1:] == [{"Running bots": RUNNING_GUIDES}, {"Making bots": MAKING_GUIDES}]
+    assert guides[1:3] == [{"Running bots": RUNNING_GUIDES}, {"Making bots": MAKING_GUIDES}]
     assert len(making) == 2
     assert [page for page in MAKING_GUIDES if f"]({page.removeprefix('guides/')})" not in making[1]] == []
+
+
+COMBAT_GUIDES = ["guides/combat/joining-a-fight.md"]
+
+
+def test_the_combat_guides_are_a_section_after_making_bots_listed_under_a_heading_of_their_own():
+    """The combat guide (#317) adds its pages here, beside Stage 5 of #337's."""
+    guides = next(entry["Guides"] for entry in CONFIG["nav"] if isinstance(entry, dict) and "Guides" in entry)
+    combat = _page("guides/index.md").split("\n## Combat\n", 1)
+
+    assert guides[3:] == [{"Combat": COMBAT_GUIDES}]
+    assert len(combat) == 2
+    assert [page for page in COMBAT_GUIDES if f"]({page.removeprefix('guides/')})" not in combat[1]] == []
 
 
 def test_the_first_bot_starts_where_new_bot_leaves_off_and_ends_in_a_run():
