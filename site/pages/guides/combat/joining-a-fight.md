@@ -46,7 +46,7 @@ Someone has to start the fight. A round that would leave a team with nobody to w
 A player who joins late misses the rounds before it, and changes who is last on the team until it's in. A duel strategy's card shows a ⚠ for either, and the line under **Combat Order** says what:
 
 - **"P1 joins in round 2, so its {1} line never runs."** Player 1's strategy has a first-round line, and Player 1 isn't in the fight in round 1.
-- **"P2–P4 target ally(last), which is P2 until round 2, then P1."** Their strategy aims at the last player on the team, and that's Player 2 until Player 1 joins.
+- **"P2–P4 target ally(last), which is P2 until round 2, then P1."** Their strategy aims at whoever sits last on the team, and that's Player 2 until Player 1 joins. A minion sitting after your players counts as last too.
 
 Both are warnings, and the run goes ahead. Before a run, each one is written to the log too.
 

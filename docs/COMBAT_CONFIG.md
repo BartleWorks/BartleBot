@@ -223,7 +223,7 @@ the one pulled in first, then helpers as their teleports and ports land. wizspri
 `ally(last)` by seat, so until Stage 4 Default Support's blade would have landed on whoever
 joined last, and an ambient fight ran Everyone Attacks instead. Now core's runner hands
 wizsprinter the duel's order, which `ally(-N)` counts through (*Stagger joining*, below). So
-`ally(last)` is P1 however the team sat, and an ambient fight runs Default Team Duel at
+`ally(last)` is P1 however the team sat, unless a minion sits after the players, and an ambient fight runs Default Team Duel at
 level 4, its label saying "the shipped Team default for an ambient fight". A P1 that sat
 first still casts before its supports, so their blades wait on it for its next hit. A
 node's fight walks its players in by the duel's entry (`handle_combat`), so there the seats
@@ -501,7 +501,11 @@ the player count changes.
 turned into the players' ids each round (`CombatRun(order=)`, wizsprinter's `team_order`), and
 `ally(-N)` counts through that rather than the seats. The order is `team_order(n)`
 (`resolve_combat` returns it beside the steps), so `ally(last)` is P1 under Default Team Duel
-however the team sat. A step of several players hands over no order: they sit in whatever
+however the team sat. wizsprinter reseats only the order's players, in the seats they hold:
+a minion, or someone else's wizard, keeps its own seat, so one sitting after the players is
+`ally(last)`, and the defaults' blades, heals and wards go to it. That was the user's call
+(2026-11-29), for a fight whose minion spawns into the last seat and a strategy that aims at
+it. A step of several players hands over no order: they sit in whatever
 order they arrive, and the seats decide, so a slot strategy there gets the `slot_order` notice
 below. What the order can't fix is the casting order, which is still the seats'.
 
