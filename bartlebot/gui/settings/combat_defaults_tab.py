@@ -83,6 +83,9 @@ RECORD_DETAILS = (
 class DefaultDuelCard(DuelCard):
     """One default, Solo or Team: core's card, with BartleBot's words, library and dialog."""
 
+    #: BartleBot walks a late step in at its round, so the card says what it costs.
+    stagger = True
+
     def __init__(self, size: TeamSize, chosen: str | None, parent: QWidget | None = None) -> None:
         text = DuelCardText(
             title=TITLES[size],

@@ -166,6 +166,8 @@ class BotKindPage(KindPage):
     create_bot_strategy_requested = pyqtSignal()
 
     own_source = THIS_BOT_SOURCE
+    #: BartleBot walks a late step in at its round, so a duel's card and editor say what it costs.
+    stagger = True
 
     def __init__(self, kind: StrategyKind, ws: StrategyWorkingSet, *args, show_own: bool = False, **kwargs):
         # Before core's, which draws the page.

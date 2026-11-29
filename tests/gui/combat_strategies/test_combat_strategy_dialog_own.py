@@ -563,3 +563,30 @@ def test_the_bot_strategy_editor_returns_the_duel_selected_whatever_tab_is_showi
     dlg._on_commit()
 
     assert dlg.selected_id() == own.id
+
+
+# ---------------------------------------------------------------------------
+# What a late step costs (epic #337, Stage 3)
+# ---------------------------------------------------------------------------
+
+
+def test_a_duel_s_card_and_editor_say_what_a_late_step_costs(qapp, roots):
+    """BartleBot walks a late step in at its round, so its window says what that costs."""
+    from bartleby.runtime.combat.dsl import check_dsl_uncached, store_dsl_check  # noqa: PLC0415
+    from bartleby.shared.strategy_models import EntryStep  # noqa: PLC0415
+
+    dsl = "{1} any<damage> @ boss\npass"
+    store_dsl_check(dsl, check_dsl_uncached(dsl))
+    duel = DuelCombatStrategy(
+        name="Late Hitter",
+        max_players=2,
+        entry=[EntryStep(players=[2]), EntryStep(players=[1], round=2)],
+        player_assignments=[PlayerAssignment(players=[1], dsl=dsl)],
+    )
+    save_duel_strategy(duel, roots[1])
+    dlg = _dialog(_ws(roots, _bcs()))
+    page = dlg.page(DUEL)
+    page.select(duel.id)
+
+    assert page.card_for(duel.id)._warned
+    assert "P1 joins in round 2, so its {1} line never runs." in page.editor.slot_warning
