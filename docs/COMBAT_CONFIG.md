@@ -513,8 +513,9 @@ Everyone in a later step walks at once to wait its turn `FIGHT_HOLD` short of th
 after the other steps with it (`entry_steps`), and `resolve_combat` logs that at WARNING:
 left out, it was never walked in, and its combat waited for a fight it never got to. A pick
 whose first step for the team waits for a round has that step join with the team instead,
-logged at WARNING, since somebody has to start the fight. An ambient fight's players join as
-they always have, and only its order comes from the duel's entry (`docs/AMBIENT_COMBAT.md`).
+logged at WARNING, since somebody has to start the fight. An ambient fight's helpers join at
+once, but for one in a late step (below), and its order comes from the duel's entry too
+(`docs/AMBIENT_COMBAT.md`).
 
 **Then the late steps, in order** (#351, `combat_runner.join_late`), each once the step before
 is in or has stayed out. A late player waits at its hold point and watches the fight through
@@ -547,6 +548,16 @@ so the players with the team fight round 1 while the late ones wait.
   round can't undo an entry. In a Together bot, one pulled into another duel circle is a split,
   repaired after the fight as the one-fight check's is. A late player in a Separate bot with no
   fight of ours on its realm walks in at once, as a first step would.
+- **A late player holds only the fight it joins** (#353, `RoundHold(fight_of=)` with
+  `FightCenter.fight_key`). In a run split across two fights, or a Separate bot's fights on two
+  realms, the other fight's casts don't wait for it, and its pending join doesn't keep that fight
+  from fleeing.
+
+**An ambient fight staggers by the duel it resolves to** (#353, `docs/AMBIENT_COMBAT.md`, *Join*).
+A helper in a late step waits its round, short of the fight if it walks and where it stands if
+it ports, and joins as these late players do; every other helper joins at once. The fight has
+already started, so a step with the team is any helper's usual join, and a fighter whose step
+is late fights as it is.
 
 **Format 2, and the one migration.** The entry replaced `combat_order`, and every duel file is
 written in format 2 (`DUEL_FORMAT`), so a build that knows only format 1 opens one read-only
