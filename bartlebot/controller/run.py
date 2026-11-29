@@ -347,17 +347,17 @@ class Run:
 
         Only a fault, a choice the user made that cannot work, opens a dialog, and its
         default is Go back. A notice is a fallback in use, and the run starts. Only the
-        fights the pick's default covers, and each duel leaving a slot to chance, are
-        logged here: the fallbacks are in the line ``_log_combat_sources`` writes before
-        the first node, and are never logged twice
-        (``docs/COMBAT_CONFIG.md``, "Before a run: faults and notices").
+        fights the pick's default covers, each duel leaving a slot to chance, and what a
+        late step costs each duel's strategies, are logged here: the fallbacks are in the
+        line ``_log_combat_sources`` writes before the first node, and are never logged
+        twice (``docs/COMBAT_CONFIG.md``, "Before a run: faults and notices").
         """
         from bartlebot.gui.dialogs import combat_faults_dialog  # noqa: PLC0415
 
         check = self._check_combat()
         for notice in check.unassigned:
             logger.info("Combat: %s", notice)
-        for notice in check.slot_order:
+        for notice in [*check.slot_order, *check.stagger]:
             logger.warning("Combat: %s", notice)
         if not check.faults:
             return True

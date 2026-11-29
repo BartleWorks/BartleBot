@@ -239,6 +239,25 @@ def test_an_unparseable_strategy_is_marked_on_its_name(qtbot):
     assert "Does not parse" in panel._name.toolTip()
 
 
+def test_a_late_step_s_cost_is_marked_on_its_name_in_the_warning_color(qtbot):
+    """Once the DSL, checked off the GUI thread, turns out to name a round its player misses (#352)."""
+    from bartleby.qt.theming.theme import THEME  # noqa: PLC0415
+    from bartleby.shared.strategy_models import EntryStep  # noqa: PLC0415
+
+    dcs = DuelCombatStrategy(
+        name="Late Hitter",
+        max_players=2,
+        entry=[EntryStep(players=[2]), EntryStep(players=[1], round=2)],
+        player_assignments=[PlayerAssignment(players=[1], dsl="{1} any<damage> @ boss\npass")],
+    )
+    panel = StrategyPanel()
+    panel.load(StateAssignment(state_ids=["s1"], duel_combat_strategy_id=dcs.id), [dcs], [])
+
+    qtbot.waitUntil(lambda: "⚠" in panel._name.full_text(), timeout=10_000)
+    assert "P1 joins in round 2, so its {1} line never runs." in panel._name.toolTip()
+    assert panel._name._text_color == THEME.warning
+
+
 def test_panel_hides_itself_when_binding_is_none(qapp):
     panel = StrategyPanel()
     panel.load(StateAssignment(state_ids=["s1"]), [], [])

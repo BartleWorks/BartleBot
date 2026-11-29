@@ -741,12 +741,12 @@ class StrategyPanel(CardFrame):
                 # will say so, but the card is where a user can act on it.
                 self._render_bare(MISSING_LABEL, "This strategy is no longer in the library", invalid=True)
             else:
-                self._render_summary(dcs.name, summarize_duel(dcs, self._all_pcs, validate=self._checks.validator()))
+                self._render_summary(dcs.name, self._summarize(dcs))
         elif self._fallback and all(a.duel is not None for a in self._fallback):
             pill = default_pill(self._fallback)
             if len(self._fallback) == 1:
                 duel = self._fallback[0].duel
-                self._render_summary(duel.name, summarize_duel(duel, self._all_pcs, validate=self._checks.validator()))
+                self._render_summary(duel.name, self._summarize(duel))
             else:
                 self._render_bare(self._empty_label, defaults_text(self._fallback))
         else:
@@ -786,6 +786,12 @@ class StrategyPanel(CardFrame):
         than on one of their own.
         """
         self._pill_row.setVisible(self._role is PanelRole.DEFAULT or self._membership_allowed())
+
+    def _summarize(self, duel: DuelCombatStrategy) -> StrategySummary:
+        """*duel*'s summary, from the DSL checks already known, with what a late step costs it."""
+        return summarize_duel(
+            duel, self._all_pcs, validate=self._checks.validator(), check=self._checks.checker(), stagger=True
+        )
 
     def _render_summary(self, name: str, summary: StrategySummary) -> None:
         """Name, facets and one line per player assignment, all from one summary."""

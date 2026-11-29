@@ -514,3 +514,17 @@ def test_shared_set_version_rose_with_the_entry_lists():
     """Every shipped duel was rewritten to an entry list, in format 2, at version
     12 (Stage 1 of #337); tests/tools/test_migrate_duel_entry.py pins that each enters as before."""
     assert SHARED_SET_VERSION >= 12
+
+
+@pytest.mark.parametrize("path", _duel_files(), ids=lambda p: p.name)
+def test_no_shipped_duel_gets_a_stagger_notice(path: Path):
+    """No shipped duel has a late step: a join round belongs to the fights it was written for (#337)."""
+    from bartleby.runtime.combat.dsl import check_dsl_uncached  # noqa: PLC0415
+    from bartleby.runtime.combat.strategy_summary import stagger_warnings  # noqa: PLC0415
+
+    duel = DuelCombatStrategy.load(path)
+    pcs_dsl = {pcs.id: pcs.dsl for pcs in map(PlayerCombatStrategy.load, _player_files())}
+
+    assert not any(step.round for step in duel.entry)
+    for players in range(duel.min_players, duel.max_players + 1):
+        assert stagger_warnings(duel, pcs_dsl, players, check=check_dsl_uncached) == []

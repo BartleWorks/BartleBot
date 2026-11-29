@@ -10,7 +10,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from bartleby.shared.strategy_models import DuelCombatStrategy, PlayerAssignment, PlayerCombatStrategy, one_at_a_time
+from bartleby.shared.strategy_models import (
+    DuelCombatStrategy,
+    EntryStep,
+    PlayerAssignment,
+    PlayerCombatStrategy,
+    one_at_a_time,
+)
 
 from bartlebot.bot.schema import BotConfig, StateModel
 from bartlebot.combat.bot_strategy_models import BotCombatStrategy, FightRef, StateAssignment
@@ -903,3 +909,117 @@ def test_a_duel_two_fights_share_is_one_slot_order_notice(tmp_path: Path):
     )
 
     assert len(check_combat(bcs.id, 2, _boss_bot(), root=tmp_path).slot_order) == 1
+
+
+# ---------------------------------------------------------------------------
+# Stagger joining: the fault and the notices (epic #337, Stage 3)
+# ---------------------------------------------------------------------------
+
+_SHIPPED = project_root() / "strategies"
+_TEAM_DUEL = "default-team-duel.json"
+
+
+def _late_team_duel(root: Path, hitter_round: int, entry: list[EntryStep] | None = None) -> DuelCombatStrategy:
+    """Default Team Duel, its shipped Team Hitter and Support in *root*, with P1's step at *hitter_round*."""
+    for name in ("default-team-hitter.json", "default-support.json"):
+        save_player_strategy(PlayerCombatStrategy.load(_SHIPPED / "player" / name), root)
+    duel = DuelCombatStrategy.load(_SHIPPED / "duel" / _TEAM_DUEL)
+    duel.entry = entry or [*one_at_a_time([4, 3, 2]), EntryStep(players=[1], round=hitter_round)]
+    save_duel_strategy(duel, root)
+    return duel
+
+
+def test_a_round_2_joiner_on_default_team_hitter_misses_its_round_1_line(tmp_path: Path):
+    duel = _late_team_duel(tmp_path, 2)
+    bcs = _bcs(tmp_path, default_strategy_id=duel.id)
+
+    check = check_combat(bcs.id, 4, root=tmp_path)
+
+    assert check.faults == []
+    assert check.stagger[0] == "Duel strategy 'Default Team Duel': P1 joins in round 2, so its {1} line never runs."
+    assert check.stagger[0] in check.notices
+
+
+def test_default_support_hears_that_ally_last_is_p2_until_p1_joins(tmp_path: Path):
+    duel = _late_team_duel(tmp_path, 2)
+    bcs = _bcs(tmp_path, default_strategy_id=duel.id)
+
+    check = check_combat(bcs.id, 4, root=tmp_path)
+
+    assert check.stagger[1:] == [
+        "Duel strategy 'Default Team Duel': P2–P4 target ally(last), which is P2 until round 2, then P1."
+    ]
+
+
+def test_a_round_1_joiner_on_default_team_hitter_gets_no_notice(tmp_path: Path):
+    duel = _late_team_duel(tmp_path, 1)
+    bcs = _bcs(tmp_path, default_strategy_id=duel.id)
+
+    assert check_combat(bcs.id, 4, root=tmp_path).stagger == []
+
+
+def test_the_stagger_notices_are_for_the_players_connected(tmp_path: Path):
+    duel = _late_team_duel(tmp_path, 2)
+    bcs = _bcs(tmp_path, default_strategy_id=duel.id)
+
+    assert check_combat(bcs.id, 2, root=tmp_path).stagger == [
+        "Duel strategy 'Default Team Duel': P1 joins in round 2, so its {1} line never runs.",
+        "Duel strategy 'Default Team Duel': P2 targets ally(last), which is P2 until round 2, then P1.",
+    ]
+
+
+def test_a_late_player_not_connected_gets_no_notice(tmp_path: Path):
+    duel = _late_team_duel(tmp_path, 0, [*one_at_a_time([1, 2, 3]), EntryStep(players=[4], round=2)])
+    bcs = _bcs(tmp_path, default_strategy_id=duel.id)
+
+    assert check_combat(bcs.id, 3, root=tmp_path).stagger == []
+
+
+def test_a_duel_with_no_late_step_gets_no_stagger_notice(tmp_path: Path):
+    duel = _late_team_duel(tmp_path, 0)
+    bcs = _bcs(tmp_path, default_strategy_id=duel.id)
+
+    assert check_combat(bcs.id, 4, root=tmp_path).stagger == []
+
+
+def test_a_picked_duel_nobody_starts_for_the_team_connected_is_a_fault(tmp_path: Path):
+    dcs = _dcs(
+        tmp_path,
+        name="Boss",
+        max_players=2,
+        entry=[EntryStep(players=[1], round=1), EntryStep(players=[2], round=2)],
+        player_assignments=[PlayerAssignment(players=[1, 2], dsl="{1} pass\npass")],
+    )
+    bcs = _bcs(tmp_path, default_strategy_id=dcs.id)
+
+    check = check_combat(bcs.id, 2, root=tmp_path)
+
+    assert check.faults == [
+        "Default strategy 'Boss': with 2 players connected, every player joins late "
+        "(P1 in round 1, P2 in round 2), so nobody starts the fight."
+    ]
+    assert check.stagger == [], "the fault stands alone: Run anyway walks the first step in with the team"
+
+
+def test_the_same_duel_with_a_starter_for_the_team_connected_is_no_fault(tmp_path: Path):
+    """With three connected, P3 is padded in with the team, so it starts the fight."""
+    dcs = _dcs(
+        tmp_path,
+        name="Boss",
+        max_players=3,
+        entry=[EntryStep(players=[1], round=1), EntryStep(players=[2], round=2)],
+    )
+    bcs = _bcs(tmp_path, default_strategy_id=dcs.id)
+
+    assert _faults(bcs.id, 3, root=tmp_path) == []
+    assert "nobody starts the fight" in _faults(bcs.id, 2, root=tmp_path)[0]
+
+
+def test_a_solo_pick_that_joins_late_says_the_player_joins_late(tmp_path: Path):
+    dcs = _dcs(tmp_path, name="Solo", max_players=1, entry=[EntryStep(players=[1], round=2)])
+    bcs = _bcs(tmp_path, default_strategy_id=dcs.id)
+
+    assert _faults(bcs.id, 1, root=tmp_path) == [
+        "Default strategy 'Solo': with 1 player connected, the player joins late (P1 in round 2), "
+        "so nobody starts the fight."
+    ]

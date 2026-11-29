@@ -179,6 +179,29 @@ def test_a_stored_default_that_does_not_fit_every_team_says_when_it_is_passed_ov
     assert "with 2 or 3 clients connected the recommended one is used" in card.note_text
 
 
+def test_a_stored_default_with_a_late_step_warns_of_what_it_costs(qapp, prefs):
+    """BartleBot walks a late step in at its round, so the card says what that costs (#352)."""
+    from bartleby.runtime.combat.dsl import check_dsl_uncached, store_dsl_check  # noqa: PLC0415
+    from bartleby.shared.strategy_models import EntryStep, PlayerAssignment  # noqa: PLC0415
+
+    dsl = "{1} any<damage> @ boss\npass"
+    store_dsl_check(dsl, check_dsl_uncached(dsl))
+    late = DuelCombatStrategy(
+        name="Late Hitter",
+        min_players=2,
+        max_players=2,
+        entry=[EntryStep(players=[2]), EntryStep(players=[1], round=2)],
+        player_assignments=[PlayerAssignment(players=[1], dsl=dsl)],
+    )
+    save_duel_strategy(late)
+    prefs.set(PREFERENCE_KEYS[TeamSize.TEAM], late.id)
+
+    card = CombatDefaultsTab(prefs=prefs).card(TeamSize.TEAM)
+
+    assert card.strategy_card._warned
+    assert "P1 joins in round 2" in card.strategy_card._name_lbl.toolTip()
+
+
 def test_the_settings_dialog_opens_on_combat(qapp):
     dlg = SettingsDialog()
 

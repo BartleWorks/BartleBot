@@ -563,7 +563,7 @@ format check, so one of them saving a Bot Combat Strategy drops its duels' entri
 ## Before a run: faults and notices (#207)
 
 `combat_warnings.check_combat` sorts what it finds into two tiers, `CombatCheck(faults,
-unassigned, fallbacks, slot_order)`, the last three being its `notices`:
+unassigned, fallbacks, slot_order, stagger)`, the last four being its `notices`:
 
 | tier | what it is | where it goes |
 |---|---|---|
@@ -586,6 +586,13 @@ The faults:
 - **A link the user made that points at nothing**: the picked Bot Combat Strategy's
   file, or a duel or player strategy it links.
 - **The user's own pick needing more players than are connected** (`min_players`).
+- **The user's own pick with nobody to start the fight** for the players connected: the
+  first step for them joins late, so every one of them does (`DuelConfig.starters`, #352).
+  "Default strategy 'Boss': with 2 players connected, every player joins late (P1 in round 1,
+  P2 in round 2), so nobody starts the fight." Run anyway walks that step in with the team.
+  At levels 2 to 4 the same duel is no fault: it doesn't `accept` the team, so it is passed
+  over as a duel of the wrong size is, and the run-start line names why ("your Team default
+  'Boss' starts nobody with the team when 2 are connected").
 - **A library duel linking a strategy that belongs to one Bot Combat Strategy.**
 
 Every fault in the pick is checked over its default and the assignments `fight_keys.bind`
@@ -607,8 +614,26 @@ The notices, grouped so that a setup says each thing once rather than once per f
   walking every player in one at a time, never gets it. `slot_order` finds the slots, and the
   same sentence is the duel's health (`HealthStatus.SLOT_ORDER`): a ⚠ in the warning color
   on its card and the Combat tab, and a line under Combat Order in the duel editor.
+- `stagger`: what a late step costs each duel a fight reaches, one line each, for the
+  players connected (core's `stagger_warnings`, #352). A player in a late step whose
+  strategy has a `{K}` line for an earlier round gets "P1 joins in round 2, so its {1} line
+  never runs.": wizsprinter matches `{K}` against the duel's round, so the line is dead. An
+  assignment aiming at `ally(last)` or `ally(-N)` while a late step changes who that is,
+  over the rounds its own players are in, gets "P2–P4 target ally(last), which is P2 until
+  round 2, then P1.", a slot in a step of several players being "whichever of P1–P3 sat
+  last" or "one of P1–P3". `ally(0)` and the other counts from the front name the same
+  player as others join behind it, so they get none. Each is a notice and never a fault: the
+  strategy runs, and every shipped team strategy has a `{1}` line. A duel with no late step
+  gets none, and nor does a team nobody starts the fight for, which is the fault above. It is
+  logged at WARNING, like `slot_order`, one notice per line. On a card the lines are for the
+  duel's `max_players`, and they join `slot_order`'s sentence in its health
+  (`HealthStatus.STAGGER`), one per line: the same ⚠ and the same line under Combat Order.
+  The facts come from the DSL's check, `DslCheck.rounds` and `ally_slots`, so a card draws
+  them from the checks already known and is redrawn once the rest are checked. Core says
+  them only with `stagger` on, which BartleBot's window (`BotKindPage`), its Settings cards
+  (`DefaultDuelCard`) and the Combat tab turn on.
 
-Each is logged once. `Run._confirm_combat` logs `unassigned` and `slot_order`: the
+Each is logged once. `Run._confirm_combat` logs `unassigned`, `slot_order` and `stagger`: the
 fallbacks are in the line `_log_combat_sources` writes before the first node
 (`describe_run`), which names every fight's source, the pick's included, and logging
 both would say each fallback twice.
