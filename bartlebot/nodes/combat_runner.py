@@ -306,6 +306,14 @@ class FightCenter:
         fight = self._fight_for(client)
         return [m for m in fight.members if m is not client] if fight is not None else []
 
+    def fight_key(self, client) -> int | None:
+        """Which fight *client* is in, else the first on its realm, the one it would join, as a key
+        two players in one fight share (core's ``RoundHold(fight_of=)``); None while there is none."""
+        fight = self._fight_for(client)
+        if fight is None:
+            return None
+        return next(i for i, known in enumerate(self._fights) if known is fight)
+
     def center_for(self, client):
         """The center *client* should aim at, or None while nobody it shares a realm with has one."""
         fight = self._fight_for(client)
@@ -569,21 +577,31 @@ def hold_point(
 
 
 async def wait_turn_near(machine, client, index: int, target) -> None:
-    """Walk *client* to where it waits its turn to join the fight with *target*: :func:`hold_point`
-    on the route a walk into that fight would take. It walks nowhere when the zone has no map, the
-    target or a route can't be had, or it stands that near already, and then steps in from where it
-    is, as it would have. Never raises but for a cancel: a failed wait only leaves it farther back.
+    """Walk *client* to where it waits its turn to join the fight with *target*, the mob to fight:
+    :func:`wait_turn_near_spot` at where it stands. It walks nowhere when the target is gone.
+    """
+    spot = await _mob_spot(target)
+    if spot is None:
+        return
+    await wait_turn_near_spot(machine, client, index, spot[0])
 
-    A fight met on the way is not waited out for ambient combat, which never preempts
-    handle_combat: the player is in that fight, and join_fight sees so.
+
+async def wait_turn_near_spot(machine, client, index: int, spot) -> None:
+    """Walk *client* to where it waits its turn to join the fight at *spot*: :func:`hold_point` on
+    the route a walk into that fight would take. It walks nowhere when the zone has no map, a
+    route can't be had, or it stands that near already, and then steps in from where it is, as it
+    would have. Never raises but for a cancel: a failed wait only leaves it farther back.
+
+    *spot* is the mob to fight's location, or a fight's published center (the ambient watcher's
+    late helpers, #353). A fight met on the way is not waited out for ambient combat, which never
+    preempts handle_combat: the player is in that fight, and join_fight sees so.
     """
     number = index + 1
     try:
-        spot = await _mob_spot(target)
         zone = await client.zone_name()
         if spot is None or not zone or not walking.has_map(zone):
             return
-        mob = walking.point(spot[0])
+        mob = walking.point(spot)
         planner = await walking.load_planner(zone)
         here = walking.point(await client.body.position())
         avoid = bool(machine.get_option(walking.AVOID_MOBS, walking.AVOID_MOBS_OPTION.default))

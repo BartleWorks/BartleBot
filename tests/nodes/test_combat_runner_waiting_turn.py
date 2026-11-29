@@ -13,7 +13,13 @@ from bartleby.runtime.movement.walk import WalkEnd
 from wizwalker import XYZ
 
 from bartlebot.nodes import walking
-from bartlebot.nodes.combat_runner import FIGHT_HOLD, fight_patrols, hold_point, wait_turn_near
+from bartlebot.nodes.combat_runner import (
+    FIGHT_HOLD,
+    fight_patrols,
+    hold_point,
+    wait_turn_near,
+    wait_turn_near_spot,
+)
 from tests.conftest import FakeClient, FakeMachine
 
 ZONE = "Test/T_Hold"
@@ -132,6 +138,27 @@ async def test_a_player_walks_to_wait_its_turn_short_of_the_mob(hall):
     goal = client.walk_to.await_args.args[0]
     assert FIGHT_HOLD <= _away((goal.x, goal.y), mob) < FIGHT_HOLD + 60
     assert goal.x < mob[0]
+
+
+async def test_a_player_walks_to_wait_its_turn_short_of_a_fights_center(hall):
+    """The ambient watcher's late helpers aim at a published center, not a mob (#353)."""
+    client = _client((200.0, 1000.0, 0.0))
+    center = XYZ(3800.0, 1000.0, 0.0)
+
+    await wait_turn_near_spot(_machine(), client, 1, center)
+
+    client.walk_to.assert_awaited_once()
+    goal = client.walk_to.await_args.args[0]
+    assert FIGHT_HOLD <= _away((goal.x, goal.y), (center.x, center.y)) < FIGHT_HOLD + 60
+    assert goal.x < center.x
+
+
+async def test_no_spot_walks_nowhere(hall):
+    client = _client((200.0, 1000.0, 0.0))
+
+    await wait_turn_near_spot(_machine(), client, 1, None)
+
+    client.walk_to.assert_not_called()
 
 
 async def test_a_player_already_near_walks_nowhere(hall):

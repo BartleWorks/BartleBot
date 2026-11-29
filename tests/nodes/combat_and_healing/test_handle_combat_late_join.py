@@ -537,3 +537,30 @@ async def test_a_separate_bots_late_player_watches_its_own_realms_fight():
         assert await node == "SUCCESS"
 
     assert walked_in[-1] == (1, 2, DuelPhase.planning)
+
+
+async def test_a_late_player_holds_only_the_fight_it_joins():
+    """P3's fight, on another realm and already at round 2, casts without waiting for P1 (#353)."""
+    clients = _team(3)
+    duel, events, walked_in = _Duel(clients[:2]), [], []
+    other = _Duel([clients[2]], phase=DuelPhase.planning)
+    other.round = 2
+    _walks(clients, duel, walked_in)
+    see_each_other(clients[0], clients[1])
+    see_each_other(clients[2])
+    machine = FakeMachine(options={"Player Realms": "Separate"})
+    steps = [EntryStep(players=[2, 3]), EntryStep(players=[1], round=2)]
+    with _patches(steps, duel, events):
+        node = asyncio.create_task(hc.run(machine, clients, _PARAMS))
+        await _until(lambda: _starters_in(clients, [2, 3]))
+        # Each combat casts when P2's fight plans; P3's hold reads its own fight's round, 2. Within
+        # the test's 5 s, not after AMBIENT_HELP_HOLD: P1 is due by round 2, but not in P3's fight.
+        duel.planning(1)
+        await _until(lambda: ("casts", 3, 1) in events)
+        assert 1 not in [n for n, *_ in walked_in]
+
+        duel.planning(2)
+        await _until(lambda: clients[0].in_battle.return_value is True)
+        duel.over.set()
+        other.over.set()
+        assert await node == "SUCCESS"
