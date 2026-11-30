@@ -33,7 +33,11 @@ A player can wait outside the fight and walk in during a later round's planning 
 
 The chip shows an hourglass and the round, and the row puts the players in the order they now walk in. Everyone on a band joins together, so the round is the whole band's, shown on its leftmost chip.
 
-Someone has to start the fight. A round that would leave a team with nobody to walk in first is grayed out in the menu, and its tooltip names the team size, such as "Nobody would start the fight with 1 player". If **Min players** is lowered after the rounds are set, the line under **Combat Order** says which sizes nobody starts, such as "This duel starts nobody with the team with 1 player."
+Someone has to start the fight. A round that would leave a team with nobody to walk in first is grayed out in the menu, and its tooltip names the team size, such as "Nobody would start the fight with 2 players". Every team size from **Min players** up counts. With **Min players** at 2, a team of Player 1 and Player 2 must still be able to start the fight, so once one of them joins late, the other can't, while Player 3 and Player 4 still can. If **Min players** is lowered after the rounds are set, the line under **Combat Order** says which sizes nobody starts, such as "This duel starts nobody with the team with 1 player."
+
+!!! info "Coming in the next release"
+
+    When raising **Min players** would allow the round, the tooltip says so: "Nobody would start the fight with 2 players. Set Min players to 3 to allow this."
 
 !!! info "What happens in the fight"
 
