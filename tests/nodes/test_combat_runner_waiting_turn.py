@@ -83,6 +83,18 @@ def test_it_waits_short_of_the_fight_on_a_later_leg():
     assert FIGHT_HOLD <= _away(hold, mob) < FIGHT_HOLD + 30
 
 
+def test_it_waits_beyond_the_reach_king_whal_pulled_players_in_from():
+    # Legion of the Deep, 2026-11-30: the route the waiters took to King Whal, the spot the boss
+    # stood at, and the circle the fight opened at. Waiting 1,000 from the boss, they stood 1,040
+    # to 1,050 off that circle and were pulled in with the player ahead of them.
+    start, mob, circle = (2031.0, -730.0, -62.0), (4484.0, -2652.0, -62.0), (4648.0, -2362.0)
+
+    hold = hold_point([Leg([start, mob])], mob, [])
+
+    assert hold is not None
+    assert _away(hold, circle) > 1050 + 100
+
+
 def test_the_fights_patrols_are_those_that_reach_the_mob():
     near = _patrol((3000.0, 0.0, 0.0), (2600.0, 0.0, 0.0))
     far = _patrol((0.0, 0.0, 0.0), (100.0, 0.0, 0.0))

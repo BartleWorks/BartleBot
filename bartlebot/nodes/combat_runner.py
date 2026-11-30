@@ -528,9 +528,12 @@ async def _mob_spot(entity) -> tuple[object, int | None] | None:
 #: start with it, and so take the seat meant for the player ahead: at Captain Nemo (Ruined
 #: Hermitage, 2026-11-27) the fight started with the first player 600 units from the boss, and
 #: the players after it were pulled in from 470 to 640 units off its circle, against the 275 of the
-#: largest patrol's trigger radius. Near enough that the step in is a second's walk, not the walk
-#: from wherever the node began.
-FIGHT_HOLD = 1000.0
+#: largest patrol's trigger radius. At King Whal (Legion of the Deep, 2026-11-30) three players
+#: waiting 1,000 from the boss were pulled in with the first from 1,040 to 1,050 off the circle,
+#: which opened 333 from where the boss stood (338 at Ione, in the Skall of Judgement): the circle
+#: can open that much nearer than the mob, and the reach from it is past 1,000. Near enough that
+#: the step in is a few seconds' walk, not the walk from wherever the node began.
+FIGHT_HOLD = 1500.0
 
 #: How finely a route is looked along for where it first comes within FIGHT_HOLD.
 _HOLD_STEP = 25.0

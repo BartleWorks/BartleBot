@@ -41,6 +41,7 @@ SHIPPED_SEPARATE = {
     "bots/26_crafting/nightside-flax.json",
     "bots/26_crafting/aeriel-shores-silver-chests.json",
     "bots/26_crafting/crab-alley-stone-block.json",
+    "bots/26_crafting/eastern-sea-eldritch-sign.json",
     "bots/26_crafting/mirkholm-keep-reagents.json",
     "bots/26_crafting/the-necropolis-deep-mushroom.json",
     "bots/26_crafting/the-wild-deep-mushroom.json",

@@ -87,7 +87,7 @@ site = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bartleby-core", extras = ["runtime", "qt"], git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.18.2" },
+    { name = "bartleby-core", extras = ["runtime", "qt"], git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.18.3" },
     { name = "beautifulsoup4", specifier = ">=4.0" },
     { name = "cryptography", specifier = ">=44" },
     { name = "curl-cffi", specifier = ">=0.15" },
@@ -123,8 +123,8 @@ site = [{ name = "zensical", specifier = "==0.0.71" }]
 
 [[package]]
 name = "bartleby-core"
-version = "0.18.2"
-source = { git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.18.2#d2ac0d9d3edc85a156dfe1c7a4521a80248e3801" }
+version = "0.18.3"
+source = { git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.18.3#aac297d6a31aa60bedbfea63522d735d9bcca7b2" }
 dependencies = [
     { name = "keyring" },
     { name = "pydantic" },

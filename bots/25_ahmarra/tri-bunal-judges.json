@@ -5,7 +5,36 @@
   "clients": "all",
   "initial": "t_sync_players_1_state_2",
   "recovery_state": "t_sync_players_1_state_1",
-  "drops": [],
+  "drops": [
+    {
+      "name": "Epic Sinek Helmet",
+      "category": "Hats"
+    },
+    {
+      "name": "Megafaunal Sinek Helmet",
+      "category": "Hats"
+    },
+    {
+      "name": "Mountainous Sinek Helmet",
+      "category": "Hats"
+    },
+    {
+      "name": "Rumbling Sinek Helmet",
+      "category": "Hats"
+    },
+    {
+      "name": "Thunderous Sinek Helmet",
+      "category": "Hats"
+    },
+    {
+      "name": "Towering Sinek Helmet",
+      "category": "Hats"
+    },
+    {
+      "name": "Unstoppable Sinek Helmet",
+      "category": "Hats"
+    }
+  ],
   "authors": "BartleBot",
   "tags": [
     "Gear",
@@ -60,7 +89,7 @@
       "node_type": "handle_potions",
       "label": "Handle potions",
       "position": {
-        "x": 2200.0,
+        "x": 2640.0,
         "y": 0.0
       },
       "params": {
@@ -74,7 +103,7 @@
       "node_type": "quicksell",
       "label": "Quicksell",
       "position": {
-        "x": 2640.0,
+        "x": 3080.0,
         "y": 0.0
       },
       "params": {}
@@ -162,23 +191,6 @@
       }
     },
     {
-      "id": "t_7",
-      "node_type": "collect_wisps",
-      "label": "Collect wisps",
-      "position": {
-        "x": 3080.0,
-        "y": 0.0
-      },
-      "params": {
-        "if_health_below": 1.0,
-        "if_mana_below": 1.0,
-        "timeout": 10.0,
-        "fail_if_health_below": 0.5,
-        "fail_if_mana_below": 0.5,
-        "only_safe": true
-      }
-    },
-    {
       "id": "state_3",
       "node_type": "interact_menu",
       "label": "Interact with Theodolite",
@@ -199,10 +211,7 @@
           "z": -62.23
         },
         "interact_clients": [
-          1,
-          2,
-          3,
-          4
+          3
         ],
         "menu_path": [
           "WorldView",
@@ -233,18 +242,32 @@
           "OptionButton"
         ],
         "click_clients": [
-          1,
-          2,
-          3,
-          4
+          3
         ],
-        "match_text": "Baba Yaga",
+        "match_text": "Ione Virga",
         "match_text_exact": true,
         "match_index": 0,
         "availability_timeout": 10.0,
         "confirm_path": [],
         "confirm_visible": true,
         "confirm_timeout": 10.0
+      }
+    },
+    {
+      "id": "state_5",
+      "node_type": "collect_wisps",
+      "label": "Collect Wisps",
+      "position": {
+        "x": 2200.0,
+        "y": 0.0
+      },
+      "params": {
+        "if_health_below": 1.0,
+        "if_mana_below": 1.0,
+        "timeout": 10.0,
+        "fail_if_health_below": 0.5,
+        "fail_if_mana_below": 0.5,
+        "only_safe": true
       }
     }
   ],
@@ -273,16 +296,6 @@
       "trigger": "advance",
       "source": "t_1",
       "dest": "t_2",
-      "when": "SUCCESS",
-      "flags": [],
-      "flag_op": "AND",
-      "flag_groups": [],
-      "flag_groups_op": "OR"
-    },
-    {
-      "trigger": "advance",
-      "source": "t_2",
-      "dest": "t_7",
       "when": "SUCCESS",
       "flags": [],
       "flag_op": "AND",
@@ -332,28 +345,8 @@
     {
       "trigger": "advance",
       "source": "t_6",
-      "dest": "t_1",
+      "dest": "state_5",
       "when": "SUCCESS",
-      "flags": [],
-      "flag_op": "AND",
-      "flag_groups": [],
-      "flag_groups_op": "OR"
-    },
-    {
-      "trigger": "advance",
-      "source": "t_7",
-      "dest": "t_3",
-      "when": "SUCCESS",
-      "flags": [],
-      "flag_op": "AND",
-      "flag_groups": [],
-      "flag_groups_op": "OR"
-    },
-    {
-      "trigger": "advance",
-      "source": "t_7",
-      "dest": "t_3",
-      "when": "FAILURE",
       "flags": [],
       "flag_op": "AND",
       "flag_groups": [],
@@ -372,8 +365,38 @@
     {
       "trigger": "advance",
       "source": "t_sync_players_1_state_2",
+      "dest": "state_5",
+      "when": "SUCCESS",
+      "flags": [],
+      "flag_op": "AND",
+      "flag_groups": [],
+      "flag_groups_op": "OR"
+    },
+    {
+      "trigger": "advance",
+      "source": "state_5",
       "dest": "t_1",
       "when": "SUCCESS",
+      "flags": [],
+      "flag_op": "AND",
+      "flag_groups": [],
+      "flag_groups_op": "OR"
+    },
+    {
+      "trigger": "advance",
+      "source": "t_2",
+      "dest": "t_3",
+      "when": "SUCCESS",
+      "flags": [],
+      "flag_op": "AND",
+      "flag_groups": [],
+      "flag_groups_op": "OR"
+    },
+    {
+      "trigger": "advance",
+      "source": "state_5",
+      "dest": "t_1",
+      "when": "FAILURE",
       "flags": [],
       "flag_op": "AND",
       "flag_groups": [],
@@ -423,6 +446,10 @@
     "version": 1
   },
   "history": [
+    "f852b41981b9242aef5bac0960d3c9b0d0569f6b929b2daf8042506828192956",
+    "51786935f1906138ad130c50f98048b3df3b4bfa46b93a83c8b43cb68571c3c1",
+    "f247207847e3a158e1935a33137c2846b616c18ebf25edd266a0ee1d3ea2d4bf",
+    "864994f86a4df443c1c86abb61303afbf3bbe3f503d495edb64fb958540b3ef6",
     "f07e680f67a9fe7ee7ab81e573c3cc326ab2af55895b50f8af72fdd586e2579e",
     "0cd0f6e67b26d292e6e5aba0cd13284ffd9aaaf5aa22636a383419a5a5cfd1a3",
     "7479fbfc4ff8233b0ba0d85af019577b4dd70ae506b270f3352a81171f45321e",
