@@ -102,7 +102,16 @@ a gate always has one, since a gate is a zone change.
 
 All of them end the same way: press X on the skip prompt, and the player goes straight to the
 destination. The prompt shows anywhere on the ride, so nothing is reset for it, and each client
-skips for itself. `enter_zone_via_ride` teleports only while boarding: once a client is on the
+skips for itself, all at once. The exception is a ride into an instance, which today is only the
+airship flight to the Ironworks (`bartlebot/game/airships.py`): players who skip into one together
+can land in different instances, so one skips and loads in first, and the rest then skip together
+(`nodes/zone_entry/ride_skip.py`). Hyde Park and Chelsea Court are not instanced, so their flights
+skip all at once both ways. Enter Zone via Object skips any flight to or from Digmoore Station the
+same way when its From Zone is one, which is how a bot skips the Ironworks flight, since that one
+is not on the map. It walks nobody there: on these flights the skip prompt shows wherever a player
+stands, so its usual wait for the prompt to clear at Reset XYZ could never end.
+
+`enter_zone_via_ride` teleports only while boarding: once a client is on the
 ride it is being carried, and a teleport would pull it off. A boat loads nothing when it is
 boarded, so a client counts as aboard once, within the Safety Delay of pressing X, it is somewhere
 other than the interact point without having been teleported: the boat is moving it. The next

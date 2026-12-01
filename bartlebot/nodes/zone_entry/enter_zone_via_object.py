@@ -9,6 +9,7 @@ from bartleby.runtime.game.key_bindings import GameAction
 from bartleby.runtime.timing import MAX_RETRIES, OBJECT_USE_DELAY, POLL_INTERVAL, TRIGGER_TIMEOUT, ZONE_CHANGE_TIMEOUT
 from wizwalker import XYZ
 
+from bartlebot.game import airships
 from bartlebot.nodes import node_helpers, walking
 from bartlebot.nodes.help_text import (
     ARRIVAL_NOTE,
@@ -23,6 +24,7 @@ from bartlebot.nodes.help_text import (
     seconds,
 )
 from bartlebot.nodes.param_schema import SAFETY_DELAY_OPTION, NodeSpec, ParamField, ReturnSpec
+from bartlebot.nodes.zone_entry import ride_skip
 from bartlebot.options import player_realms
 
 PARAM_SCHEMA: list[ParamField] = [
@@ -97,7 +99,21 @@ NODE_SPEC = NodeSpec(
         walking.AVOID_MOBS_OPTION,
     ],
     max_consecutive_retries=10,
-    usage_notes=(SEQUENTIAL_INTERACTION_NOTE + " Zone teleporters are the usual case." + "\n\n" + ARRIVAL_NOTE),
+    usage_notes=(
+        SEQUENTIAL_INTERACTION_NOTE
+        + " Zone teleporters are the usual case."
+        + "\n\n"
+        + (
+            "To skip an airship flight between Digmoore Station and Hyde Park, Chelsea Court or the "
+            "Ironworks, set From Zone to the flight's zone. The skip prompt shows wherever players stand "
+            "there, so the node doesn't walk anyone, and ignores Interact XYZ, Reset XYZ and Sequential "
+            "Interaction. On the flight to the Ironworks one player skips first, and the rest skip together "
+            "once that player has loaded into To Zone, which keeps everyone in the same instance. On the "
+            "others everyone skips at once."
+        )
+        + "\n\n"
+        + ARRIVAL_NOTE
+    ),
 )
 
 
@@ -218,6 +234,8 @@ async def run(machine, clients: list, params: dict) -> str:
 
     Flow:
       1. Verify all clients are in from_zone. Return FAILURE if not.
+      1f. If from_zone is an airship flight to or from Digmoore Station (bartlebot.game.airships),
+         skip it with ride_skip.skip, walking nobody, in place of steps 2-6; 7-8 run.
       2s. If sequential, _trigger_sequentially sends each client through the object alone,
          replacing steps 2–5; steps 6–8 (_await_arrival) run either way.
       2. Clear any pre-existing interact prompt by teleporting to reset_xyz.
@@ -256,6 +274,14 @@ async def run(machine, clients: list, params: dict) -> str:
 
     # Who shares whose realm, for straggler recovery in a Separate bot.
     await node_helpers.note_realm_peers(machine, clients)
+
+    # 1f. An airship flight to or from Digmoore Station. Its skip prompt follows the player, so
+    #     no reset could clear it, and there is nothing to walk to.
+    if airships.is_flight(from_zone):
+        machine.log("From Zone is an airship flight: skipping it from where players stand")
+        riders = list(zip(walking.player_numbers(machine, clients), clients))
+        await ride_skip.skip(machine, riders, from_zone, to_zone, safety_delay)
+        return await _await_arrival(machine, clients, to_zone)
 
     # 2s. Sequential mode replaces steps 2–5 entirely: each client approaches, interacts and
     #     commits to the transition alone. Steps 6–7 below are shared by both modes.

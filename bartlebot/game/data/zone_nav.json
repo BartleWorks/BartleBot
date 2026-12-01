@@ -2222,7 +2222,7 @@
           "from": "DragonSpire/DS_Hub_Cathedral",
           "to": "DragonSpire/DS_A3_Kings/DS_A3Hub_Academy",
           "interact_xyz": {"x": 1336.99, "y": -1342.61, "z": -0.11},
-          "reset_xyz": {"x": 1190.49, "y": -1209.41, "z": -0.07},
+          "reset_xyz": {"x": 1061.44, "y": -1048.29, "z": -0.04},
           "verified": true,
           "source": "recorded"
         },
