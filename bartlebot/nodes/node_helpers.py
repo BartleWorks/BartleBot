@@ -65,6 +65,7 @@ from bartleby.runtime.actions.node_helpers import (  # noqa: F401 — re-exporte
     port_clients,
     port_to_friend,
     press_key_until_gone,
+    press_until_shown,
     profile_button_rect,
     profile_layout_text,
     read_friend_profile,
@@ -793,9 +794,12 @@ async def pick_up(
     """Walk *client* to the entity at *xyz* (:func:`pickup_spot`), press Interact at the prompt
     there, and wait for the prompt to clear.
 
-    The step collect_reagent and collect_item share. Each waits *safety_delay* for the prompt
-    and again for it to clear. The caller reads *xyz* from the entity, since a stale entity
-    is its own case to log. *number* is the client's 1-based player number, for the walk's log.
+    The step collect_reagent and collect_item share. Each waits *safety_delay* for the prompt.
+    The game drops a press now and then, so Interact is pressed again, *safety_delay* apart,
+    while the prompt still shows, up to MAX_RETRIES presses: a pickup is no toggle, and the
+    prompt clearing is the one sign it was taken. The caller reads *xyz* from the entity,
+    since a stale entity is its own case to log. *number* is the client's 1-based player
+    number, for the walk's log.
     """
     spot = await pickup_spot(client, xyz, keep_away)
     if spot is None:
@@ -806,7 +810,18 @@ async def pick_up(
     if not await poll_until(lambda: all_in_npc_range([client]), safety_delay, poll_interval):
         return Pickup.NO_PROMPT
     await game_keys.press(client, GameAction.INTERACT, 0.1)
-    if not await poll_until(lambda: none_in_npc_range([client]), safety_delay, poll_interval):
+    if await poll_until(lambda: none_in_npc_range([client]), safety_delay, poll_interval):
+        return Pickup.COLLECTED
+    # The press was dropped, or the prompt is slow to clear: the rest of MAX_RETRIES presses,
+    # each watched for the Safety Delay (at least POLL_INTERVAL, which press_until_shown
+    # spaces them by anyway), since one more Safety Delay would leave no room for a third.
+    if not await press_until_shown(
+        client,
+        GameAction.INTERACT,
+        lambda: none_in_npc_range([client]),
+        interval=safety_delay,
+        timeout=max(safety_delay, POLL_INTERVAL) * (MAX_RETRIES - 1),
+    ):
         return Pickup.NOT_DISMISSED
     return Pickup.COLLECTED
 

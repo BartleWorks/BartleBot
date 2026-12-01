@@ -1,14 +1,16 @@
 """Unit tests for the interact node."""
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bartleby.runtime.paths import DECLINE_QUEST_PATH
+from bartleby.runtime.paths import ADVANCE_DIALOG_PATH, DECLINE_QUEST_PATH
+from wizwalker import Keycode
 
 import bartlebot.nodes.interaction.interact as ix
 import bartlebot.nodes.node_helpers as _nh
-from tests.conftest import FakeClient, FakeMachine, prompt_at, zone_unreadable_at_first
+from tests.conftest import FakeClient, FakeMachine, moves, zone_unreadable_at_first
 from tests.node_helper_patches import patch_helper, set_helper
 
 
@@ -48,14 +50,88 @@ _PARAMS = {
 
 
 def _ready_client() -> FakeClient:
-    """Client with no stale prompt, whose interact prompt shows at interact_xyz and nowhere else."""
+    """Client with no stale prompt, whose interact prompt shows at interact_xyz and nowhere else.
+
+    X opens no dialogue and clears the prompt, as an object used up does.
+    """
     c = FakeClient()
-    prompt_at(c, _PARAMS["interact_xyz"])
+    _Npc(c, pages=0)
     return c
 
 
+class _Npc:
+    """An NPC or object at interact_xyz, as the interact node sees it, for each of *clients*.
+
+    Its prompt shows while a client's last move was to interact_xyz (or before any move, with
+    *initially*) and no dialogue is open. The first *dropped* X presses on each client are
+    lost, as one sent while a window is still animating can be. A press that lands opens
+    *pages* pages of dialogue *slow* seconds later, each closed by SPACEBAR; with no pages it
+    opens none, and the prompt clears, unless *stays*.
+    """
+
+    _AT = (_PARAMS["interact_xyz"]["x"], _PARAMS["interact_xyz"]["y"], _PARAMS["interact_xyz"]["z"])
+
+    def __init__(
+        self,
+        *clients,
+        dropped: int = 0,
+        slow: float = 0.0,
+        pages: int = 1,
+        stays: bool = False,
+        initially: bool = False,
+    ):
+        self._state = {}
+        for c in clients:
+            self._state[id(c)] = {"dropped": dropped, "opens_at": None, "pages": pages, "cleared": False}
+            c.send_key.side_effect = self._key_for(c, slow, stays)
+            c.is_in_npc_range.side_effect = self._prompt_for(c, initially)
+
+    def _dialogue_open(self, client) -> bool:
+        st = self._state[id(client)]
+        now = asyncio.get_running_loop().time()
+        return st["opens_at"] is not None and now >= st["opens_at"] and st["pages"] > 0
+
+    def _key_for(self, client, slow: float, stays: bool):
+        st = self._state[id(client)]
+
+        async def _key(key, _seconds):
+            if key == Keycode.X:
+                if st["dropped"] > 0:
+                    st["dropped"] -= 1
+                elif st["opens_at"] is None and not st["cleared"]:
+                    if st["pages"]:
+                        st["opens_at"] = asyncio.get_running_loop().time() + slow
+                    else:
+                        st["cleared"] = not stays
+            elif key == Keycode.SPACEBAR and self._dialogue_open(client):
+                st["pages"] -= 1
+
+        return _key
+
+    def _prompt_for(self, client, initially: bool):
+        st = self._state[id(client)]
+
+        async def _showing() -> bool:
+            sent = moves(client)
+            at = sent[-1] == self._AT if sent else initially
+            return at and not st["cleared"] and not self._dialogue_open(client)
+
+        return _showing
+
+    async def _visible(self, client, path) -> bool:
+        return path == ADVANCE_DIALOG_PATH and id(client) in self._state and self._dialogue_open(client)
+
+    def patch(self):
+        """is_visible_by_path, answering for the dialogue of every client this NPC serves."""
+        return patch_helper("is_visible_by_path", side_effect=self._visible)
+
+
+def _presses(client) -> int:
+    return sum(1 for call in client.send_key.call_args_list if call.args[0] == Keycode.X)
+
+
 async def test_success_no_dialog():
-    """Happy path: prompt appears, X pressed, no dialogue window — returns SUCCESS."""
+    """Happy path: prompt appears, X pressed, no dialogue window but the prompt clears — SUCCESS."""
     client = _ready_client()
 
     with (
@@ -67,64 +143,43 @@ async def test_success_no_dialog():
     assert result == "SUCCESS"
     # Reset first, whether or not a prompt showed (#152), then the one approach.
     assert [tuple(call.args[0]) for call in client.walk_to.call_args_list] == [(1.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
-    from wizwalker import Keycode
-
-    assert any(call.args[0] == Keycode.X for call in client.send_key.call_args_list)
+    assert _presses(client) == 1
 
 
 async def test_success_with_dialog():
     """Dialogue appears after X and is advanced with SPACE until dismissed."""
-    client = _ready_client()
-    # is_visible_by_path returns True on first check (dialogue visible), then False.
-    _seen: list = []
-
-    async def _visible(c, path):
-        if not _seen:
-            _seen.append(True)
-            return True
-        return False
+    client = FakeClient()
+    npc = _Npc(client)
 
     with (
         patch.object(ix, "POLL_INTERVAL", 0),
         patch_helper("POLL_INTERVAL", 0),
         patch_helper("DIALOG_FAST_POLL_INTERVAL", 0),
-        patch_helper("is_visible_by_path", side_effect=_no_offer(_visible)),
+        npc.patch(),
     ):
         result = await ix.run(FakeMachine(), [client], _PARAMS)
 
     assert result == "SUCCESS"
-    from wizwalker import Keycode
-
-    calls = [call.args[0] for call in client.send_key.call_args_list]
-    assert Keycode.X in calls
-    assert Keycode.SPACEBAR in calls
+    assert _presses(client) == 1
+    assert Keycode.SPACEBAR in [call.args[0] for call in client.send_key.call_args_list]
 
 
 async def test_success_multiple_clients():
     """Both clients must have their dialogue dismissed before SUCCESS."""
-    c1 = _ready_client()
-    c2 = _ready_client()
+    c1 = FakeClient()
+    c2 = FakeClient()
     clients = [c1, c2]
-    _seen: dict[int, list] = {id(c1): [], id(c2): []}
-
-    async def _visible(c, path):
-        seen = _seen[id(c)]
-        if not seen:
-            seen.append(True)
-            return True
-        return False
+    npc = _Npc(c1, c2)
 
     with (
         patch.object(ix, "POLL_INTERVAL", 0),
         patch_helper("POLL_INTERVAL", 0),
         patch_helper("DIALOG_FAST_POLL_INTERVAL", 0),
-        patch_helper("is_visible_by_path", side_effect=_no_offer(_visible)),
+        npc.patch(),
     ):
         result = await ix.run(FakeMachine(), clients, {**_PARAMS, "interact_clients": [1, 2]})
 
     assert result == "SUCCESS"
-    from wizwalker import Keycode
-
     for c in clients:
         calls = [call.args[0] for call in c.send_key.call_args_list]
         assert Keycode.X in calls
@@ -158,8 +213,10 @@ async def test_prompt_retry_then_success():
     async def npc_range():
         # Only at interact_xyz, and only once the client has been reset twice: the
         # reset every run starts with, and the one after the first miss.
+        # Gone once X is pressed, as an object used up raises it no more.
         calls = client.walk_to.call_args_list
-        return bool(calls) and calls[-1].args[0].x == 0.0 and len(reset_visited) >= 2
+        at = bool(calls) and calls[-1].args[0].x == 0.0 and len(reset_visited) >= 2
+        return at and not client.send_key.called
 
     client.is_in_npc_range.side_effect = npc_range
 
@@ -228,7 +285,7 @@ async def test_stale_prompt_cleared_before_interaction():
     """A pre-existing interact prompt is dismissed via reset_xyz before the normal
     interaction loop runs, preventing an accidental interaction with the wrong object."""
     client = FakeClient()
-    prompt_at(client, _PARAMS["interact_xyz"], initially=True)  # stale on entry
+    _Npc(client, pages=0, initially=True)  # stale on entry
 
     with (
         patch.object(ix, "POLL_INTERVAL", 0),
@@ -271,8 +328,6 @@ async def test_interact_clients_subset():
     c1.walk_to.assert_not_called()
     c1.send_key.assert_not_called()
     c2.walk_to.assert_called()
-    from wizwalker import Keycode
-
     assert any(call.args[0] == Keycode.X for call in c2.send_key.call_args_list)
 
 
@@ -288,8 +343,6 @@ async def test_out_of_range_client_numbers_skipped():
         result = await ix.run(FakeMachine(), [client], params)
 
     assert result == "SUCCESS"
-    from wizwalker import Keycode
-
     assert any(call.args[0] == Keycode.X for call in client.send_key.call_args_list)
 
 
@@ -317,27 +370,26 @@ async def test_has_dialogue_false_skips_dialogue_wait():
         result = await ix.run(FakeMachine(), [client], params)
 
     assert result == "SUCCESS"
-    from wizwalker import Keycode
-
     assert any(call.args[0] == Keycode.X for call in client.send_key.call_args_list)
     assert not any(call.args[0] == Keycode.SPACEBAR for call in client.send_key.call_args_list)
 
 
 async def test_has_dialogue_true_explicit_behaves_as_default():
     """has_dialogue=True (explicit) is identical to the default — dialogue phase runs normally."""
-    client = _ready_client()
+    client = FakeClient()
+    npc = _Npc(client)
     params = {**_PARAMS, "has_dialogue": True}
-    vis_mock = AsyncMock(return_value=False)
 
     with (
         patch.object(ix, "POLL_INTERVAL", 0),
         patch_helper("POLL_INTERVAL", 0),
-        patch_helper("is_visible_by_path", vis_mock),
+        patch_helper("DIALOG_FAST_POLL_INTERVAL", 0),
+        npc.patch(),
     ):
         result = await ix.run(FakeMachine(), [client], params)
 
     assert result == "SUCCESS"
-    vis_mock.assert_called()  # dialogue phase ran — is_visible_by_path was polled
+    assert Keycode.SPACEBAR in [call.args[0] for call in client.send_key.call_args_list]  # dialogue phase ran
 
 
 # ---------------------------------------------------------------------------
@@ -401,8 +453,6 @@ async def test_sequential_advances_dialogue_per_client():
 
     def _bind(client, number):
         async def _key(key, delay):
-            from wizwalker import Keycode
-
             if key == Keycode.X:
                 assert not any(dialog_open.values()), "a previous client was still in dialogue"
                 dialog_open[id(client)] = True
@@ -614,3 +664,160 @@ async def test_an_unset_object_use_delay_leaves_take_turns_on_its_own_default(mo
 
     assert result == "SUCCESS"
     assert captured["object_use_delay"] is None
+
+
+# ---------------------------------------------------------------------------
+# A dropped press: X is pressed again while neither dialogue nor a cleared prompt shows
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _fast_polls():
+    """Every poll as fast as the loop goes, so the Safety Delay alone spaces the presses."""
+    with (
+        patch.object(ix, "POLL_INTERVAL", 0),
+        patch_helper("POLL_INTERVAL", 0),
+        patch_helper("DIALOG_FAST_POLL_INTERVAL", 0),
+    ):
+        yield
+
+
+async def test_a_dropped_press_is_pressed_again_after_the_safety_delay(_fast_polls):
+    """One press and a wait used to report SUCCESS on nothing when the game dropped it."""
+    client = FakeClient()
+    npc = _Npc(client, dropped=1)
+
+    with npc.patch():
+        result = await ix.run(FakeMachine(options={"Safety Delay": 0.05}), [client], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _presses(client) == 2
+    assert Keycode.SPACEBAR in [call.args[0] for call in client.send_key.call_args_list]
+
+
+async def test_slow_dialogue_is_waited_for_without_a_second_press(_fast_polls):
+    client = FakeClient()
+    npc = _Npc(client, slow=0.03)
+
+    with npc.patch():
+        result = await ix.run(FakeMachine(options={"Safety Delay": 0.2}), [client], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _presses(client) == 1
+
+
+async def test_presses_are_spaced_by_the_animation_delay_too(_fast_polls):
+    """A press during an animation could start it over, so none goes out before it can end."""
+    client = FakeClient()
+    npc = _Npc(client, slow=0.1)
+
+    with npc.patch():
+        result = await ix.run(
+            FakeMachine(options={"Safety Delay": 0.02}), [client], {**_PARAMS, "animation_delay": 0.2}
+        )
+
+    assert result == "SUCCESS"
+    assert _presses(client) == 1
+
+
+async def test_a_press_that_never_takes_fails_the_node_after_its_presses(_fast_polls):
+    """Neither dialogue nor a cleared prompt: the interaction never happened, so no SUCCESS."""
+    client = FakeClient()
+    npc = _Npc(client, pages=0, stays=True)
+    machine = FakeMachine(options={"Safety Delay": 0.05})
+
+    with npc.patch():
+        result = await ix.run(machine, [client], _PARAMS)
+
+    assert result == "FAILURE"
+    assert 1 < _presses(client) <= ix.MAX_RETRIES
+    assert any(
+        "never opened dialogue or cleared the interact prompt for client(s) [1]" in msg and level == logging.WARNING
+        for msg, level in machine.logs
+    )
+
+
+async def test_only_the_client_whose_press_was_dropped_is_pressed_again(_fast_polls):
+    c1, c2 = FakeClient(), FakeClient()
+    npc = _Npc(c1)
+    npc_dropping = _Npc(c2, dropped=1)
+
+    async def _visible(client, path):
+        return await (npc if client is c1 else npc_dropping)._visible(client, path)
+
+    with patch_helper("is_visible_by_path", side_effect=_visible):
+        result = await ix.run(
+            FakeMachine(options={"Safety Delay": 0.05}), [c1, c2], {**_PARAMS, "interact_clients": [1, 2]}
+        )
+
+    assert result == "SUCCESS"
+    assert (_presses(c1), _presses(c2)) == (1, 2)
+
+
+async def test_a_client_whose_press_never_took_fails_after_the_others_dialogue_is_cleared(_fast_polls):
+    """Nobody is left mid-dialogue by the failure, which the node's rerun would walk into."""
+    talker, stuck = FakeClient(), FakeClient()
+    npc = _Npc(talker)
+    lever = _Npc(stuck, pages=0, stays=True)
+    machine = FakeMachine(options={"Safety Delay": 0.05})
+
+    async def _visible(client, path):
+        return await (npc if client is talker else lever)._visible(client, path)
+
+    with patch_helper("is_visible_by_path", side_effect=_visible):
+        result = await ix.run(machine, [talker, stuck], {**_PARAMS, "interact_clients": [1, 2]})
+
+    assert result == "FAILURE"
+    assert Keycode.SPACEBAR in [call.args[0] for call in talker.send_key.call_args_list]
+    assert not npc._dialogue_open(talker)
+    assert any("client(s) [2]" in msg for msg, _ in machine.logs)
+
+
+async def test_a_silent_interaction_is_pressed_once_even_when_its_prompt_stays(_fast_polls):
+    """A head that turns again keeps its prompt: a second press would turn it past where it belongs."""
+    client = FakeClient()
+    _Npc(client, pages=0, stays=True)
+
+    result = await ix.run(FakeMachine(options={"Safety Delay": 0.05}), [client], {**_PARAMS, "has_dialogue": False})
+
+    assert result == "SUCCESS"
+    assert _presses(client) == 1
+
+
+async def test_sequential_a_dropped_press_is_pressed_again(_fast_polls):
+    client = FakeClient()
+    npc = _Npc(client, dropped=1)
+    params = {**_PARAMS, "sequential": True}
+
+    with npc.patch(), patch.object(_nh, "OBJECT_USE_DELAY", 0):
+        result = await ix.run(FakeMachine(options={"Safety Delay": 0.05}), [client], params)
+
+    assert result == "SUCCESS"
+    assert _presses(client) == 2
+
+
+async def test_sequential_a_press_that_never_takes_fails_that_client(_fast_polls):
+    client = FakeClient()
+    npc = _Npc(client, pages=0, stays=True)
+    machine = FakeMachine(options={"Safety Delay": 0.05})
+    params = {**_PARAMS, "sequential": True}
+
+    with npc.patch(), patch.object(_nh, "OBJECT_USE_DELAY", 0):
+        result = await ix.run(machine, [client], params)
+
+    assert result == "FAILURE"
+    assert 1 < _presses(client) <= ix.MAX_RETRIES
+    assert any("Client 1: X never opened dialogue" in msg for msg, _ in machine.logs)
+    assert any("X never took effect" in msg and "client(s) [1]" in msg for msg, _ in machine.logs)
+
+
+async def test_sequential_a_silent_interaction_is_pressed_once(_fast_polls):
+    client = FakeClient()
+    _Npc(client, pages=0, stays=True)
+    params = {**_PARAMS, "sequential": True, "has_dialogue": False}
+
+    with patch.object(_nh, "OBJECT_USE_DELAY", 0):
+        result = await ix.run(FakeMachine(options={"Safety Delay": 0.05}), [client], params)
+
+    assert result == "SUCCESS"
+    assert _presses(client) == 1

@@ -3,7 +3,6 @@
 import asyncio
 import logging
 
-from bartleby.runtime.clients import game_keys
 from bartleby.runtime.game.key_bindings import GameAction
 from bartleby.runtime.timing import MAX_RETRIES, OBJECT_USE_DELAY, POLL_INTERVAL, TRIGGER_TIMEOUT
 from wizwalker import XYZ
@@ -147,9 +146,25 @@ async def run(machine, clients: list, params: dict) -> str:
 
     safety_delay: float = machine.get_option("Safety Delay", 3.0)
 
-    async def _menu_open(client) -> bool:
-        return await node_helpers.poll_until(
-            lambda: node_helpers.is_visible_by_path(client, menu_path), menu_timeout, POLL_INTERVAL
+    async def _open_menu(client) -> bool:
+        """Press X until Menu Path shows, within Menu Timeout. False if it never does.
+
+        The game drops a press now and then, and one press with a wait used to fail the
+        node on it. X is pressed again, Safety Delay apart, only while the interact prompt
+        still shows and the menu doesn't: X on a menu that is open, or opening with the
+        prompt gone, may close it. At least one press goes out, whatever Menu Timeout says.
+        """
+
+        async def menu_showing() -> bool:
+            return await node_helpers.is_visible_by_path(client, menu_path)
+
+        return await node_helpers.press_until_shown(
+            client,
+            GameAction.INTERACT,
+            menu_showing,
+            interval=safety_delay,
+            timeout=max(menu_timeout, POLL_INTERVAL),
+            may_press=client.is_in_npc_range,
         )
 
     async def _report_missing_menu(failed_clients: list, failed_numbers: list[int]) -> None:
@@ -164,10 +179,6 @@ async def run(machine, clients: list, params: dict) -> str:
     if params.get("sequential", False):
         machine.log("Sequential interaction: clients take turns at the object", logging.DEBUG)
 
-        async def _turn(client) -> bool:
-            await game_keys.press(client, GameAction.INTERACT, 0.1)
-            return await _menu_open(client)
-
         numbers = [i + 1 for i in interact_indices]
         results = await node_helpers.take_turns(
             machine,
@@ -175,7 +186,7 @@ async def run(machine, clients: list, params: dict) -> str:
             interact,
             reset,
             safety_delay,
-            _turn,
+            _open_menu,
             numbers=numbers,
             poll_interval=POLL_INTERVAL,
             object_use_delay=params.get("object_use_delay"),
@@ -208,14 +219,9 @@ async def run(machine, clients: list, params: dict) -> str:
     ):
         return "FAILURE"
 
-    # 5. Press X to begin interaction.
-    machine.log("Pressing X to interact", logging.DEBUG)
-    await asyncio.gather(*[game_keys.press(c, GameAction.INTERACT, 0.1) for c in active_clients])
-
-    # 6. Wait for the menu to open on all active clients.
-    machine.log(f"Waiting for menu path {'→'.join(menu_path)}…", logging.DEBUG)
-
-    menu_visible = await asyncio.gather(*[_menu_open(c) for c in active_clients])
+    # 5–6. Press X, again where it was dropped, until the menu opens on every active client.
+    machine.log(f"Pressing X to interact, until menu path {'→'.join(menu_path)} shows", logging.DEBUG)
+    menu_visible = await asyncio.gather(*[_open_menu(c) for c in active_clients])
 
     if not all(menu_visible):
         machine.log(

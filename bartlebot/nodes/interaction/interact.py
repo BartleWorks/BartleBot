@@ -110,7 +110,7 @@ NODE_SPEC = NodeSpec(
         ReturnSpec("SUCCESS", "Every player interacted, and all dialogue is closed."),
         ReturnSpec(
             "FAILURE",
-            "The interact prompt never appeared, or dialogue didn't close in time.",
+            "The interact prompt never appeared, pressing X never took effect, or dialogue didn't close in time.",
         ),
     ],
     required_bot_options=[
@@ -138,7 +138,10 @@ async def run(machine, clients: list, params: dict) -> str:
       4. Retry loop (up to MAX_RETRIES): teleport to interact_xyz, wait for the prompt
          on all active_clients. If it does not appear, teleport to reset_xyz and retry.
          Return FAILURE if the prompt never appeared.
-      5. Press X on all active_clients.
+      5. Press X on all active_clients. With has_dialogue, press again while a client still
+         shows the prompt and no dialogue, up to MAX_RETRIES presses, Safety Delay +
+         Animation Delay apart; a client that never got either fails the node. A silent
+         interaction is pressed once, since its prompt may outlast a press that landed.
       6. Advance dialogue: click the advance button while any client is in_dialog().
          Continue until no client is in dialogue AND the quiet period has elapsed: each
          player gets Safety Delay + Animation Delay for its first window to open (to avoid
@@ -147,7 +150,7 @@ async def run(machine, clients: list, params: dict) -> str:
          DIALOG_TIMEOUT expires.
 
     FAILURE: clients not in zone; interact prompt never appeared after MAX_RETRIES;
-    dialogue did not clear within DIALOG_TIMEOUT.
+    X never opened dialogue or cleared the prompt; dialogue did not clear within DIALOG_TIMEOUT.
     """
     zone: str = params["zone"]
     interact = XYZ(**params["interact_xyz"])
@@ -178,6 +181,25 @@ async def run(machine, clients: list, params: dict) -> str:
     # player's window opening says nothing about another's animation.
     first_dialogue_wait: float = safety_delay + float(params.get("animation_delay") or INTERACT_ANIMATION_DELAY)
 
+    async def _press_until_registered(client) -> bool:
+        """Press X until dialogue opens or the prompt clears, which is a press the game took.
+
+        The game drops a press now and then, which left the node waiting out the first window
+        on nothing and reporting SUCCESS. X is pressed again while neither shows, up to
+        MAX_RETRIES presses, each watched for the whole first-window wait: an animation plays
+        before its window opens, and a press during it could start it over.
+        """
+
+        async def registered() -> bool:
+            if await node_helpers.is_visible_by_path(client, node_helpers.ADVANCE_DIALOG_PATH):
+                return True
+            return not await client.is_in_npc_range()
+
+        interval = max(first_dialogue_wait, POLL_INTERVAL)
+        return await node_helpers.press_until_shown(
+            client, GameAction.INTERACT, registered, interval=interval, timeout=interval * MAX_RETRIES
+        )
+
     # 3s. Sequential mode: one client uses the object from approach to last dialogue box
     #     before the next one starts. Its dialogue is advanced per-client rather than for
     #     the group, which is the whole point — a client still reading is a client still
@@ -185,15 +207,23 @@ async def run(machine, clients: list, params: dict) -> str:
     if params.get("sequential", False):
         machine.log("Sequential interaction: clients take turns at the object", logging.DEBUG)
 
+        numbers = [i + 1 for i in interact_indices]
+        number_of = {id(c): n for c, n in zip(active_clients, numbers)}
+
         async def _turn(client) -> bool:
-            await game_keys.press(client, GameAction.INTERACT, 0.1)
             if not has_dialogue:
+                await game_keys.press(client, GameAction.INTERACT, 0.1)
                 return True
+            if not await _press_until_registered(client):
+                machine.log(
+                    f"Client {number_of[id(client)]}: X never opened dialogue or cleared the interact prompt",
+                    logging.INFO,
+                )
+                return False
             return await node_helpers.advance_dialogue_until_clear(
                 [client], safety_delay, DIALOG_TIMEOUT, first_wait=first_dialogue_wait
             )
 
-        numbers = [i + 1 for i in interact_indices]
         results = await node_helpers.take_turns(
             machine,
             active_clients,
@@ -214,7 +244,8 @@ async def run(machine, clients: list, params: dict) -> str:
             return "FAILURE"
         if unfinished:
             machine.log(
-                f"FAILURE: dialogue did not clear within {DIALOG_TIMEOUT}s for client(s) {unfinished}",
+                f"FAILURE: X never took effect, or dialogue did not clear within {DIALOG_TIMEOUT}s, "
+                f"for client(s) {unfinished}",
                 logging.WARNING,
             )
             return "FAILURE"
@@ -233,20 +264,33 @@ async def run(machine, clients: list, params: dict) -> str:
     ):
         return "FAILURE"
 
-    # 6. Press X to begin interaction.
+    # 6. Press X to begin interaction. A silent one is pressed once: its prompt may stay
+    #    after a press that landed (a head that turns again), so nothing says a press was
+    #    dropped, and a second press would undo or overshoot the first.
     machine.log("Pressing X to interact", logging.DEBUG)
-    await asyncio.gather(*[game_keys.press(c, GameAction.INTERACT, 0.1) for c in active_clients])
-
-    # 7. Advance through dialogue; skip entirely for silent interactions.
     if not has_dialogue:
+        await asyncio.gather(*[game_keys.press(c, GameAction.INTERACT, 0.1) for c in active_clients])
         machine.log("Skipping dialogue wait (has_dialogue=False)", logging.DEBUG)
         machine.log("SUCCESS: interaction complete")
         return "SUCCESS"
 
+    registered = await asyncio.gather(*[_press_until_registered(c) for c in active_clients])
+    unregistered = [i + 1 for i, ok in zip(interact_indices, registered) if not ok]
+    reached = [c for c, ok in zip(active_clients, registered) if ok]
+
+    # 7. Advance through dialogue on every client X reached, even when another's never took,
+    #    so a failure leaves no one mid-dialogue.
     machine.log("Advancing dialogue…", logging.DEBUG)
-    if not await node_helpers.advance_dialogue_until_clear(
-        active_clients, safety_delay, DIALOG_TIMEOUT, first_wait=first_dialogue_wait
-    ):
+    cleared = not reached or await node_helpers.advance_dialogue_until_clear(
+        reached, safety_delay, DIALOG_TIMEOUT, first_wait=first_dialogue_wait
+    )
+    if unregistered:
+        machine.log(
+            f"FAILURE: X never opened dialogue or cleared the interact prompt for client(s) {unregistered}",
+            logging.WARNING,
+        )
+        return "FAILURE"
+    if not cleared:
         machine.log(
             f"FAILURE: dialogue did not clear within {DIALOG_TIMEOUT}s",
             logging.WARNING,
