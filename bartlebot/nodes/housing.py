@@ -39,6 +39,7 @@ from bartleby.runtime.timing import (
     HOUSING_EQUIP_TIMEOUT,
     HOUSING_OPEN_RETRIES,
     HOUSING_PAGE_MAX,
+    HOUSING_TAB_TIMEOUT,
     POLL_INTERVAL,
     TRIGGER_TIMEOUT,
 )
@@ -89,20 +90,52 @@ async def close_page(client) -> None:
         )
 
 
-async def select_castles_tab(client) -> bool:
-    """Show the Castles tab. False if Equip_Item never appears.
+async def select_castles_tab(client, click_interval: float) -> bool:
+    """Show the Castles tab, clicking it every `click_interval` s. False if Equip_Item never appears.
 
     Equip_Item exists only on this tab, so its presence is the marker. It is *visible* but
     grayed until a row is selected, hence is_visible rather than is_enabled.
+
+    The page reopens on the tab it last showed, so a click is needed only when that was
+    another one, and the click goes out a moment after U, while the page is still opening.
+    One click and a 10 s wait failed four times on 2026-11-29 and 2026-12-01: the button has
+    taken 6 to 8 s to show even after a click that landed, and a click sent mid-animation
+    can be dropped. So the tab is clicked again every `click_interval` (the Safety Delay),
+    up to HOUSING_TAB_TIMEOUT, and the time it took is logged, to tell the two apart in a
+    log. Clicking the tab it is already on changes nothing.
     """
-    if await node_helpers.is_visible_by_path(client, HOUSING_EQUIP_BUTTON_PATH):
+
+    async def showing() -> bool:
+        return await node_helpers.is_visible_by_path(client, HOUSING_EQUIP_BUTTON_PATH)
+
+    if await showing():
         return True
-    await node_helpers.click_by_path(client, HOUSING_CASTLES_TAB_PATH)
-    return await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, HOUSING_EQUIP_BUTTON_PATH),
-        TRIGGER_TIMEOUT,
-        POLL_INTERVAL,
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    deadline = start + HOUSING_TAB_TIMEOUT
+    sent = tries = 0
+    while (now := loop.time()) < deadline:
+        tries += 1
+        if await node_helpers.click_by_path(client, HOUSING_CASTLES_TAB_PATH):
+            sent += 1
+        if await node_helpers.poll_until(
+            showing, min(max(click_interval, POLL_INTERVAL), deadline - now), POLL_INTERVAL
+        ):
+            logger.debug(
+                "hwnd %d: Castles tab showed %.1f s after the first click, after %d click(s)",
+                client.window_handle,
+                loop.time() - start,
+                tries,
+            )
+            return True
+    logger.warning(
+        "hwnd %d: Castles tab never showed Equip_Item in %.0f s (%d of %d clicks sent; the rest found the tab missing or grayed)",
+        client.window_handle,
+        HOUSING_TAB_TIMEOUT,
+        sent,
+        tries,
     )
+    return False
 
 
 async def read_page(client) -> list[tuple[int, str, bool]]:
@@ -213,13 +246,14 @@ async def _icon_matches(client, icon: list[str], equipped: bool) -> bool:
     return await node_helpers.is_visible_by_path(client, icon) == equipped
 
 
-async def unequip_castle(client) -> str | None:
+async def unequip_castle(client, click_interval: float) -> str | None:
     """Unequip this client's castle, returning its name so it can be restored.
 
     Returns None when there is nothing to do (no castle equipped) and also when the attempt
     failed — in both cases the caller simply proceeds without the optimisation, since the
     HOME path still works, just more slowly. The distinction is logged rather than returned
-    because no caller can act on it differently.
+    because no caller can act on it differently. `click_interval` is how often the Castles
+    tab is clicked again (select_castles_tab).
 
     Leaves the housing page closed.
     """
@@ -227,7 +261,7 @@ async def unequip_castle(client) -> str | None:
         logger.warning("could not open the housing page; skipping the unequip shortcut")
         return None
     try:
-        if not await select_castles_tab(client):
+        if not await select_castles_tab(client, click_interval):
             logger.warning("could not reach the Castles tab; skipping the unequip shortcut")
             return None
 
@@ -246,11 +280,12 @@ async def unequip_castle(client) -> str | None:
         await close_page(client)
 
 
-async def equip_castle(client, name: str) -> bool:
+async def equip_castle(client, name: str, click_interval: float) -> bool:
     """Re-equip a castle by name, undoing unequip_castle().
 
     Searches by name because the list resorts alphabetically once the page has been closed
-    and reopened, so the row it came from means nothing now.
+    and reopened, so the row it came from means nothing now. `click_interval` is how often
+    the Castles tab is clicked again (select_castles_tab).
 
     Leaves the housing page closed.
     """
@@ -258,7 +293,7 @@ async def equip_castle(client, name: str) -> bool:
         logger.warning("could not open the housing page to restore castle %r", name)
         return False
     try:
-        if not await select_castles_tab(client):
+        if not await select_castles_tab(client, click_interval):
             logger.warning("could not reach the Castles tab to restore castle %r", name)
             return False
 

@@ -77,7 +77,9 @@ async def teleport_home_and_verify_dorm(machine, clients: list) -> bool:
     its HOME cooldown.
     """
     machine.log(f"Unequipping castles for {len(clients)} client(s) so HOME reaches the dorm…", logging.DEBUG)
-    castles = await asyncio.gather(*[housing.unequip_castle(c) for c in clients])
+    # The Castles tab is clicked again every Safety Delay until it shows (housing.select_castles_tab).
+    click_interval: float = machine.get_option("Safety Delay", 3.0)
+    castles = await asyncio.gather(*[housing.unequip_castle(c, click_interval) for c in clients])
     # Paired now, before anything else is awaited, so the restore below reads the pairing
     # rather than the client list again. Each player's outcome is logged at INFO: a castle
     # ending up on the wrong wizard (#15) left nothing in the session log to say which
@@ -93,7 +95,9 @@ async def teleport_home_and_verify_dorm(machine, clients: list) -> bool:
     finally:
         restorable = [(player, c, castle) for player, c, castle in unequipped if castle]
         if restorable:
-            restored = await asyncio.gather(*[housing.equip_castle(c, castle) for _, c, castle in restorable])
+            restored = await asyncio.gather(
+                *[housing.equip_castle(c, castle, click_interval) for _, c, castle in restorable]
+            )
             for (player, c, castle), ok in zip(restorable, restored):
                 if ok:
                     machine.log(f"{_describe(player, c)}: re-equipped {castle!r}")

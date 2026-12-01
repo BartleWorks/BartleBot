@@ -6,6 +6,7 @@ resorted. Both are changes to a real account that no error message would announc
 are the cases pinned hardest.
 """
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -127,7 +128,7 @@ async def test_unequip_returns_the_castle_name():
     close = patch.object(housing, "close_page", new=AsyncMock())
 
     with text, visible, enabled, click, flip, opened, tab, close:
-        assert await housing.unequip_castle(FakeClient()) == "Arcanum Apartment"
+        assert await housing.unequip_castle(FakeClient(), 0.01) == "Arcanum Apartment"
 
 
 async def test_unequip_returns_none_when_no_castle_is_equipped():
@@ -139,7 +140,7 @@ async def test_unequip_returns_none_when_no_castle_is_equipped():
     close = patch.object(housing, "close_page", new=AsyncMock())
 
     with text, visible, enabled, click, flip as f, opened, tab, close:
-        assert await housing.unequip_castle(FakeClient()) is None
+        assert await housing.unequip_castle(FakeClient(), 0.01) is None
 
     f.assert_not_awaited()
 
@@ -149,7 +150,7 @@ async def test_unequip_returns_none_when_the_page_will_not_open():
     opened = patch.object(housing, "open_page", new=AsyncMock(return_value=False))
 
     with opened:
-        assert await housing.unequip_castle(FakeClient()) is None
+        assert await housing.unequip_castle(FakeClient(), 0.01) is None
 
 
 async def test_unequip_closes_the_page_even_on_failure():
@@ -158,7 +159,7 @@ async def test_unequip_closes_the_page_even_on_failure():
     close = patch.object(housing, "close_page", new=AsyncMock())
 
     with opened, tab, close as c:
-        await housing.unequip_castle(FakeClient())
+        await housing.unequip_castle(FakeClient(), 0.01)
 
     c.assert_awaited_once()
 
@@ -173,7 +174,7 @@ async def test_equip_castle_finds_it_after_the_list_resorted():
     setter = patch.object(housing, "_set_equipped", new=AsyncMock(return_value=True))
 
     with text, visible, enabled, click, opened, tab, close, setter as s:
-        assert await housing.equip_castle(FakeClient(), "Red Barn Farm") is True
+        assert await housing.equip_castle(FakeClient(), "Red Barn Farm", 0.01) is True
 
     assert s.await_args.args[1] == 2  # row 2, not the remembered row 1
 
@@ -186,7 +187,7 @@ async def test_equip_castle_fails_loudly_when_the_castle_is_gone():
     setter = patch.object(housing, "_set_equipped", new=AsyncMock(return_value=True))
 
     with text, visible, enabled, click, opened, tab, close, setter as s:
-        assert await housing.equip_castle(FakeClient(), "Sold Last Week Manor") is False
+        assert await housing.equip_castle(FakeClient(), "Sold Last Week Manor", 0.01) is False
 
     s.assert_not_awaited()
 
@@ -407,24 +408,90 @@ async def test_close_page_warns_and_returns_when_the_page_stays_open(monkeypatch
     assert any("still open" in r.getMessage() for r in caplog.records)
 
 
-async def test_select_castles_tab_clicks_the_tab_until_equip_item_shows():
-    client = FakeClient()
-    state = {"on_castles": False}
+class _CastlesTab:
+    """The Castles tab as select_castles_tab sees it.
 
-    async def is_visible(_client, path):
-        return path == housing.HOUSING_EQUIP_BUTTON_PATH and state["on_castles"]
+    The first `dropped` clicks are lost, as one sent while the page is still opening can be.
+    A click that lands shows Equip_Item `slow` seconds later, as the tab has taken 6 to 8 s to.
+    """
 
-    async def click(_client, path):
-        state["on_castles"] = path == housing.HOUSING_CASTLES_TAB_PATH
+    def __init__(self, *, dropped: float = 0, slow: float = 0.0):
+        self.dropped = dropped
+        self.slow = slow
+        self.shows_at: float | None = None
+        self.clicks = 0
+
+    async def _visible(self, _client, path):
+        now = asyncio.get_running_loop().time()
+        return path == housing.HOUSING_EQUIP_BUTTON_PATH and self.shows_at is not None and now >= self.shows_at
+
+    async def _click(self, _client, path):
+        assert path == housing.HOUSING_CASTLES_TAB_PATH
+        self.clicks += 1
+        if self.dropped > 0:
+            self.dropped -= 1
+        elif self.shows_at is None:
+            self.shows_at = asyncio.get_running_loop().time() + self.slow
         return True
 
-    visible = patch_helper("is_visible_by_path", new=AsyncMock(side_effect=is_visible))
-    clicked = patch_helper("click_by_path", new=AsyncMock(side_effect=click))
+    def patches(self):
+        return (
+            patch_helper("is_visible_by_path", new=AsyncMock(side_effect=self._visible)),
+            patch_helper("click_by_path", new=AsyncMock(side_effect=self._click)),
+        )
 
-    with visible, clicked as c:
-        assert await housing.select_castles_tab(client) is True
 
-    c.assert_awaited_once_with(client, housing.HOUSING_CASTLES_TAB_PATH)
+def _fast_tab(monkeypatch, timeout: float = 0.5):
+    """A short tab ceiling, and a TRIGGER_TIMEOUT far below it, which the tab must not use."""
+    _fast(monkeypatch)
+    monkeypatch.setattr(housing, "HOUSING_TAB_TIMEOUT", timeout)
+
+
+async def test_select_castles_tab_clicks_once_when_the_click_lands(monkeypatch):
+    _fast_tab(monkeypatch)
+    tab = _CastlesTab()
+    visible, clicked = tab.patches()
+
+    with visible, clicked:
+        assert await housing.select_castles_tab(FakeClient(), 0.05) is True
+
+    assert tab.clicks == 1
+
+
+async def test_select_castles_tab_clicks_again_after_the_interval_when_a_click_is_dropped(monkeypatch):
+    """A click sent while the page is still opening can be lost; one click used to fail the unequip."""
+    _fast_tab(monkeypatch)
+    tab = _CastlesTab(dropped=2)
+    visible, clicked = tab.patches()
+
+    with visible, clicked:
+        assert await housing.select_castles_tab(FakeClient(), 0.02) is True
+
+    assert tab.clicks == 3
+
+
+async def test_select_castles_tab_waits_out_a_slow_tab_past_the_trigger_timeout(monkeypatch):
+    """The tab has taken 8 s against the 10 s TRIGGER_TIMEOUT it used to be given."""
+    _fast_tab(monkeypatch)
+    tab = _CastlesTab(slow=0.1)
+    visible, clicked = tab.patches()
+
+    with visible, clicked:
+        assert await housing.select_castles_tab(FakeClient(), 0.02) is True
+
+
+async def test_select_castles_tab_logs_how_long_the_tab_took(monkeypatch, caplog):
+    """The log tells a dropped click (several clicks) from a slow tab (one click, a long wait)."""
+    _fast_tab(monkeypatch)
+    tab = _CastlesTab(dropped=1)
+    visible, clicked = tab.patches()
+    client = FakeClient()
+
+    with visible, clicked, caplog.at_level(logging.DEBUG, logger=housing.logger.name):
+        await housing.select_castles_tab(client, 0.02)
+
+    assert f"hwnd {client.window_handle}: Castles tab showed" in caplog.text
+    assert "after 2 click(s)" in caplog.text
 
 
 async def test_select_castles_tab_does_not_click_when_already_there():
@@ -432,18 +499,21 @@ async def test_select_castles_tab_does_not_click_when_already_there():
     clicked = patch_helper("click_by_path", new=AsyncMock(return_value=True))
 
     with visible, clicked as c:
-        assert await housing.select_castles_tab(FakeClient()) is True
+        assert await housing.select_castles_tab(FakeClient(), 0.01) is True
 
     c.assert_not_awaited()
 
 
-async def test_select_castles_tab_fails_when_equip_item_never_shows(monkeypatch):
-    _fast(monkeypatch)
+async def test_select_castles_tab_gives_up_at_its_ceiling_and_says_how_many_clicks_went(monkeypatch, caplog):
+    _fast_tab(monkeypatch, timeout=0.1)
     visible = patch_helper("is_visible_by_path", new=AsyncMock(return_value=False))
-    clicked = patch_helper("click_by_path", new=AsyncMock(return_value=True))
+    clicked = patch_helper("click_by_path", new=AsyncMock(side_effect=[False] + [True] * 100))
 
-    with visible, clicked:
-        assert await housing.select_castles_tab(FakeClient()) is False
+    with visible, clicked as c, caplog.at_level(logging.WARNING, logger=housing.logger.name):
+        assert await housing.select_castles_tab(FakeClient(), 0.02) is False
+
+    assert c.await_count > 1
+    assert f"{c.await_count - 1} of {c.await_count} clicks sent" in caplog.text
 
 
 async def test_find_equipped_row_pages_to_a_later_castle():
@@ -495,7 +565,7 @@ async def test_unequip_returns_none_when_the_toggle_does_not_take():
     setter = patch.object(housing, "_set_equipped", new=AsyncMock(return_value=False))
 
     with text, visible, enabled, click, opened, tab, close as c, setter:
-        assert await housing.unequip_castle(FakeClient()) is None
+        assert await housing.unequip_castle(FakeClient(), 0.01) is None
 
     c.assert_awaited_once()
 
@@ -505,7 +575,7 @@ async def test_equip_castle_fails_when_the_page_will_not_open():
     close = patch.object(housing, "close_page", new=AsyncMock())
 
     with opened, close as c:
-        assert await housing.equip_castle(FakeClient(), "Red Barn Farm") is False
+        assert await housing.equip_castle(FakeClient(), "Red Barn Farm", 0.01) is False
 
     c.assert_not_awaited()  # nothing was opened, so there is nothing to close
 
@@ -515,7 +585,7 @@ async def test_equip_castle_fails_and_closes_when_the_tab_will_not_show():
     tab = patch.object(housing, "select_castles_tab", new=AsyncMock(return_value=False))
 
     with opened, tab, close as c:
-        assert await housing.equip_castle(FakeClient(), "Red Barn Farm") is False
+        assert await housing.equip_castle(FakeClient(), "Red Barn Farm", 0.01) is False
 
     c.assert_awaited_once()
 
@@ -528,7 +598,7 @@ async def test_equip_castle_fails_and_closes_when_the_toggle_does_not_take(caplo
 
     with text, visible, enabled, click, opened, tab, close as c, setter:
         with caplog.at_level(logging.WARNING, logger=housing.logger.name):
-            assert await housing.equip_castle(FakeClient(), "Red Barn Farm") is False
+            assert await housing.equip_castle(FakeClient(), "Red Barn Farm", 0.01) is False
 
     c.assert_awaited_once()
     assert "could not re-equip castle 'Red Barn Farm'" in caplog.text
