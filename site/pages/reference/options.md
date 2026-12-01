@@ -137,7 +137,7 @@ The realm Change Realm and Sync in Zone send players to. It's stored on this com
 
 ### Refill Potions { #refill-potions }
 
-Buy potions from Hilda Brewer when a player runs out. Each refill costs gold and a trip to the Commons, and players come back to where they were.
+Buy potions from Hilda Brewer when a player runs out. Each refill costs gold and a trip to the Commons, every player short of a full set goes along, and players come back to where they were.
 
 - **Default:** On
 - **App setting:** **Settings › Bot › Refill potions**

@@ -52,6 +52,10 @@ Open **File › Settings…** and select **Bot**. Its rows are the app settings 
 - **Quicksell**, the sell switches, **Always keep** and **Quicksell reminder**: [Quicksell and keep lists](quicksell.md) has them.
 - **Set archmastery with decks**: sets a deck's archmastery school when it's applied.
 
+!!! info "Coming in the next release"
+
+    When a player runs out of potions, every player short of a full set goes to Hilda Brewer too and tops up. The trip takes no longer, and each player pays only for the potions it's missing, so later trips are fewer.
+
 An app setting changes every bot that leaves the option to it, from the next run. A bot whose author chose a value, or where you set your own, keeps that one.
 
 ## Which Settings tab holds what { #which-settings-tab-holds-what }

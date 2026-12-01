@@ -90,18 +90,16 @@ PARAM_SCHEMA: list[ParamField] = [
 NODE_SPEC = NodeSpec(
     description=(
         "Has each player below a health or mana threshold use a potion. With Refill Potions on, "
-        "players who run out mark their spot, buy more from Hilda Brewer in the Commons, use one "
-        "if they still need it, and recall."
+        "when a player runs out, it and every player short of a full set mark their spot, buy more "
+        "from Hilda Brewer in the Commons, use one if they still need it, and recall."
     ),
     params=PARAM_SCHEMA,
     returns=[
-        ReturnSpec(
-            "SUCCESS", "Every player who needed a potion used one, and players who ran out refilled and are back."
-        ),
+        ReturnSpec("SUCCESS", "Every player who needed a potion used one, and players who went to refill are back."),
         ReturnSpec(
             "FAILURE",
             (
-                "A player who needed to buy wasn't in Mark Zone, couldn't mark for a reason other than "
+                "A player who ran out wasn't in Mark Zone, couldn't mark for a reason other than "
                 "mana, couldn't reach the potion shop, or couldn't mark or recall and then couldn't "
                 "teleport back to another player. Players can be left in the Commons."
             ),
@@ -117,7 +115,8 @@ NODE_SPEC = NodeSpec(
             default=None,
             description=(
                 "Buy potions from Hilda Brewer when a player runs out. Each refill costs gold and a trip "
-                "to the Commons, and players come back to where they were."
+                "to the Commons, every player short of a full set goes along, and players come back to "
+                "where they were."
             ),
         ),
         SAFETY_DELAY_OPTION,
@@ -139,6 +138,13 @@ NODE_SPEC = NodeSpec(
             "teleports to one that shared its realm before the trip."
         )
         + "\n\n"
+        + (
+            "A trip takes as long for every player as for one, so each player short of a full set "
+            "goes along to top up, and later trips are fewer. A player topping up stays behind "
+            "when it is outside Mark Zone, in the Dorm or Ravenwood, has too little mana to mark, "
+            "or its mark fails, and the others go without it."
+        )
+        + "\n\n"
         + ("A purchase that buys nothing, usually for lack of gold, is logged as a warning, and the node goes on.")
     ),
 )
@@ -158,35 +164,39 @@ async def run(machine, clients: list, params: dict) -> str:
          scaled max (scaled_ratios). A client standing in a Challenge Mode zone, where the
          game forbids potions (#39), is left out (_may_drink).
       2. Identify buying_clients: clients with no potion charges remaining after use.
-      3. If refill is disabled or no clients need to buy, return SUCCESS.
-      4. Check buying_clients zones:
-         a. If all are already in the Commons, open the shop, buy, and have any buyer still
-            below a threshold use a potion (no mark or recall needed). Return SUCCESS, or
-            FAILURE if the shop does not open.
-         b. If mark_zone is set, verify all buying_clients are in that zone. Return FAILURE if not.
-         c. Otherwise, guard against clients stuck in a transit zone (Dorm, Ravenwood).
+      3. If refill is disabled or no clients need to buy, return SUCCESS. Otherwise every
+         other client short of a full set is a top-up (_short_of_full): the trip takes as
+         long for all as for one, and a potion costs the same now as on a later trip.
+      4. Check zones. A top-up that fails a check stays behind; a buyer that fails one fails
+         the node, as it always could.
+         a. If every buyer is already in the Commons, open the shop for them and the top-ups
+            standing there, buy, and have any of them still below a threshold use a potion
+            (no mark or recall needed). Return SUCCESS, or FAILURE if the shop does not open.
+         b. If mark_zone is set, every buyer must be in it. Return FAILURE if not.
+         c. Otherwise, guard against buyers stuck in a transit zone (Dorm, Ravenwood).
             Return FAILURE if any are found there.
-      5. Snapshot each buyer's zone and position as its mark/recall target, and, under Player
-         Realms: Separate, who shares whose realm (_realm_peers).
-      6. Sort the buyers. One whose MarkButton is grayed and whose mana is below a mark's cost
-         (mark_location.short_of_mana) skips the mark. The rest call mark_location.run(); one
-         whose mark fails with its mana unchanged and below the cost (a click that got no
-         answer) is counted as having no mana. Any other failed mark returns FAILURE, before
-         anyone leaves.
+      5. Snapshot each traveler's zone and position as its mark/recall target, and, under
+         Player Realms: Separate, who shares whose realm (_realm_peers).
+      6. Sort the travelers. One whose MarkButton is grayed and whose mana is below a mark's
+         cost (mark_location.short_of_mana) skips the mark. The rest call mark_location.run();
+         one whose mark fails with its mana unchanged and below the cost (a click that got no
+         answer) is counted as having no mana. A buyer with no mana goes anyway; a top-up that
+         didn't mark stays behind. A buyer's mark failing any other way returns FAILURE,
+         before anyone leaves.
       7-10. navigate_to_potion_vendor(): HOME, Dorm → Ravenwood → Commons, open Hilda's shop.
          Return FAILURE if any step fails.
-      11. For each buying_client: buy potions until fully stocked or gold runs out, with a
+      11. For each traveler: buy potions until fully stocked or gold runs out, with a
           WARNING for a purchase that bought nothing.
-      12. Have each buyer below a threshold use a potion, and each buyer that marked and is
+      12. Have each traveler below a threshold use a potion, and each one that marked and is
           now below a recall's cost, whatever the thresholds say.
-      13. Call teleport_to_marked_location.run() for each buyer that marked. A failed recall
-          joins the movers.
+      13. Call teleport_to_marked_location.run() for each traveler that marked. A failed
+          recall joins the movers.
       14. Port every mover (no mana to mark, or a failed recall) to a client that is back:
-          one that never bought, or a buyer that recalled (_port_back). Return SUCCESS when
+          one that stayed, or a traveler that recalled (_port_back). Return SUCCESS when
           nobody is left waiting.
 
-    FAILURE: buying clients not in mark_zone or stuck in a transit zone (Dorm/Ravenwood);
-    a mark failed for a reason other than mana; could not reach the dorm; navigation step
+    FAILURE: buyers not in mark_zone or stuck in a transit zone (Dorm/Ravenwood); a buyer's
+    mark failed for a reason other than mana; could not reach the dorm; navigation step
     failed; potion shop did not open after retries; a mover could not port back (no routes
     surveyed, nobody back to port to, no realm peer back under Separate, or the port failed).
     Movers left waiting stay in the Commons for recovery's Sync in zone to fetch.
@@ -225,36 +235,43 @@ async def run(machine, clients: list, params: dict) -> str:
     #    empty here instead of starting the next run with none.
     has_potion_flags = await asyncio.gather(*[c.has_potion() for c in clients])
     buying_clients = [c for c, has in zip(clients, has_potion_flags) if not has]
-    machine.log(
-        f"{len(buying_clients)} client(s) have no potions left",
-        logging.DEBUG,
-    )
 
-    # 3. Early exit if refill is disabled or everyone still has potions.
+    # 3. Early exit if refill is disabled or everyone still has potions. A player short of
+    #    a full set never starts a trip, but joins one that someone else's empty set starts.
     if not refill or not buying_clients:
         machine.log("SUCCESS: no refill needed")
         return "SUCCESS"
+    top_ups = await _short_of_full(clients, buying_clients)
+    machine.log(
+        f"Player(s) {_numbers(clients, buying_clients)} are out of potions"
+        + (f"; player(s) {_numbers(clients, top_ups)} top up on the same trip" if top_ups else "")
+    )
 
-    # 4. Check buying_clients zones.
-    zones = await node_helpers.read_zones(buying_clients, poll_interval=POLL_INTERVAL)
-    machine.log(f"Buying client zones: {list(zones)}", logging.DEBUG)
+    # 4. Check zones. One read for buyers and top-ups together, split after.
+    zones = await node_helpers.read_zones(buying_clients + top_ups, poll_interval=POLL_INTERVAL)
+    zone_of = dict(zip(map(id, buying_clients + top_ups), zones))
+    zones = [zone_of[id(c)] for c in buying_clients]
+    machine.log(f"Buying client zones: {zones}", logging.DEBUG)
 
     # 4a. Commons shortcut: all buying clients are already at Hilda's location —
-    #     skip mark, HOME, and navigation; just open the shop and buy in place.
+    #     skip mark, HOME, and navigation; just open the shop and buy in place. A top-up
+    #     joins only if it is standing there too.
     if all(z == COMMONS_ZONE for z in zones):
+        shoppers = buying_clients + _staying(machine, clients, top_ups, zone_of, lambda z: z != COMMONS_ZONE)
         machine.log("Buying clients already in Commons; skipping mark and recall…")
-        if not await _open_potion_shop(machine, buying_clients):
+        if not await _open_potion_shop(machine, shoppers):
             machine.log("FAILURE: could not open potion shop", logging.WARNING)
             return "FAILURE"
-        await _buy_all(machine, clients, buying_clients)
-        await _drink_after_buying(machine, clients, buying_clients, (health_threshold, mana_threshold), scaled_to)
-        machine.log(f"SUCCESS: potions refilled in Commons for {len(buying_clients)} client(s)")
+        await _buy_all(machine, clients, shoppers)
+        await _drink_after_buying(machine, clients, shoppers, (health_threshold, mana_threshold), scaled_to)
+        machine.log(f"SUCCESS: potions refilled in Commons for player(s) {_numbers(clients, shoppers)}")
         return "SUCCESS"
 
     # 4b/c. Normal path: verify origin zone before placing the mark.
     #   Without mark_zone, guard against clients already being in a transit zone
     #   (Dorm → Ravenwood). If they are, the mark would be placed there and the
     #   recall would return clients to a transit zone rather than their actual origin.
+    #   A buyer failing the check fails the node; a top-up failing it stays behind.
     _TRANSIT_ZONES = {DORM_ZONE, RAVENWOOD_ZONE}
     if mark_zone:
         if not all(z == mark_zone for z in zones):
@@ -264,6 +281,7 @@ async def run(machine, clients: list, params: dict) -> str:
                 logging.WARNING,
             )
             return "FAILURE"
+        top_ups = _staying(machine, clients, top_ups, zone_of, lambda z: z != mark_zone)
     else:
         stuck = [z for z in zones if z in _TRANSIT_ZONES]
         if stuck:
@@ -274,17 +292,21 @@ async def run(machine, clients: list, params: dict) -> str:
                 logging.WARNING,
             )
             return "FAILURE"
+        top_ups = _staying(machine, clients, top_ups, zone_of, lambda z: z in _TRANSIT_ZONES)
 
-    # 5. Snapshot each buying client's current position for independent mark/recall.
+    # 5. Snapshot each traveler's current position for independent mark/recall.
     #    Using each client's own position ensures they recall to where they actually were,
     #    not to the first client's position (clients may not be co-located).
-    positions = await asyncio.gather(*[c.body.position() for c in buying_clients])
-    per_client_recall_params = [
-        {"zone": zone, "xyz": {"x": pos.x, "y": pos.y, "z": pos.z}} for zone, pos in zip(zones, positions)
-    ]
-    for i, p in enumerate(per_client_recall_params):
+    candidates = buying_clients + top_ups
+    positions = await asyncio.gather(*[c.body.position() for c in candidates])
+    recall_params = {
+        id(c): {"zone": zone_of[id(c)], "xyz": {"x": pos.x, "y": pos.y, "z": pos.z}}
+        for c, pos in zip(candidates, positions)
+    }
+    for c in candidates:
+        p = recall_params[id(c)]
         machine.log(
-            f"Client {i} mark/recall point: {p['zone']!r} "
+            f"Player {_number(clients, c)} mark/recall point: {p['zone']!r} "
             f"XYZ({p['xyz']['x']:.1f}, {p['xyz']['y']:.1f}, {p['xyz']['z']:.1f})",
             logging.DEBUG,
         )
@@ -293,16 +315,21 @@ async def run(machine, clients: list, params: dict) -> str:
     #    target's realm, so under Separate a mover may only port to a pre-trip peer.
     peers = await _realm_peers(machine, clients)
 
-    # 6. Mark each buying client at its own position. One with no mana to mark goes anyway,
+    # 6. Mark each traveler at its own position. A buyer with no mana to mark goes anyway,
     #    and ports back in step 14. The others still mark: making everyone skip the mark for
-    #    one player's sake would turn its problem into a port for all.
-    recall_params = dict(zip(map(id, buying_clients), per_client_recall_params))
-    outcomes = await asyncio.gather(*[_mark(machine, c, recall_params[id(c)]) for c in buying_clients])
-    if _MarkOutcome.FAILED in outcomes:
+    #    one player's sake would turn its problem into a port for all. A top-up that doesn't
+    #    mark, for any reason, stays: its potions can wait for the next trip.
+    outcomes = await asyncio.gather(*[_mark(machine, c, recall_params[id(c)]) for c in candidates])
+    outcome_of = dict(zip(map(id, candidates), outcomes))
+    if any(outcome_of[id(c)] is _MarkOutcome.FAILED for c in buying_clients):
         machine.log("FAILURE: mark_location failed for one or more clients", logging.WARNING)
         return "FAILURE"
-    markers = [c for c, o in zip(buying_clients, outcomes) if o is _MarkOutcome.MARKED]
-    no_mana = [c for c, o in zip(buying_clients, outcomes) if o is _MarkOutcome.NO_MANA]
+    unmarked = [c for c in top_ups if outcome_of[id(c)] is not _MarkOutcome.MARKED]
+    if unmarked:
+        machine.log(f"Player(s) {_numbers(clients, unmarked)} couldn't mark; they stay and top up another time")
+    travelers = buying_clients + [c for c in top_ups if not _contains(unmarked, c)]
+    markers = [c for c in travelers if outcome_of[id(c)] is _MarkOutcome.MARKED]
+    no_mana = [c for c in buying_clients if outcome_of[id(c)] is _MarkOutcome.NO_MANA]
     if no_mana:
         machine.log(
             f"Player(s) {_numbers(clients, no_mana)} have too little mana to mark; "
@@ -310,16 +337,16 @@ async def run(machine, clients: list, params: dict) -> str:
         )
 
     # 7-10. Travel to Hilda Brewer and open her shop.
-    if not await navigate_to_potion_vendor(machine, buying_clients):
+    if not await navigate_to_potion_vendor(machine, travelers):
         return "FAILURE"
 
-    # 11. Buy potions for each buying client (parallel; each client manages their own shop window).
-    await _buy_all(machine, clients, buying_clients)
+    # 11. Buy potions for each traveler (parallel; each client manages their own shop window).
+    await _buy_all(machine, clients, travelers)
 
     # 12. Anyone still low drinks, and a marker short of a recall's cost drinks regardless:
     #     with the mana threshold at 0 it would otherwise skip the potion and fail the recall.
     await _drink_after_buying(
-        machine, clients, buying_clients, (health_threshold, mana_threshold), scaled_to, markers=markers
+        machine, clients, travelers, (health_threshold, mana_threshold), scaled_to, markers=markers
     )
 
     # 13. Recall each marker to its own marked location. A failed recall ports instead.
@@ -336,7 +363,7 @@ async def run(machine, clients: list, params: dict) -> str:
     # 14. Port everyone not back to someone who is: a client that never left, or one that recalled.
     movers = no_mana + unrecalled
     if movers:
-        arrived = [c for c in clients if not _contains(buying_clients, c)] + recalled
+        arrived = [c for c in clients if not _contains(travelers, c)] + recalled
         left = await _port_back(machine, clients, movers, arrived, peers)
         if left:
             machine.log(
@@ -345,9 +372,9 @@ async def run(machine, clients: list, params: dict) -> str:
             )
             return "FAILURE"
 
-    origin_zones = [rp["zone"] for rp in per_client_recall_params]
+    origin_zones = sorted({recall_params[id(c)]["zone"] for c in travelers})
     machine.log(
-        f"SUCCESS: potions refilled for {len(buying_clients)} client(s), back in {origin_zones} "
+        f"SUCCESS: potions refilled for player(s) {_numbers(clients, travelers)}, back in {origin_zones} "
         f"({len(recalled)} recalled, {len(movers)} ported)"
     )
     return "SUCCESS"
@@ -515,6 +542,31 @@ async def _buy_potions_for_client(machine, client, number: int) -> None:
                 SHOP_OPEN_TIMEOUT,
                 POLL_INTERVAL,
             )
+
+
+async def _short_of_full(clients: list, buyers: list) -> list:
+    """Every client but `buyers` holding fewer potions than it can carry: the top-ups.
+
+    Fill All buys only the charges missing, so a top-up pays for the same potions it would
+    buy on a later trip, and the trip takes no longer with it along.
+    """
+    others = [c for c in clients if not _contains(buyers, c)]
+    stocks = await asyncio.gather(*[asyncio.gather(c.stats.potion_charge(), c.stats.potion_max()) for c in others])
+    return [c for c, (charge, maximum) in zip(others, stocks) if charge < maximum]
+
+
+def _staying(machine, clients: list, top_ups: list, zone_of: dict, stays) -> list:
+    """The `top_ups` that still go: those whose zone `stays` rejects stay behind, logged.
+
+    A top-up never fails the node. Its potions can wait for the next trip, so a check that
+    would fail a buyer leaves it where it is.
+    """
+    left = [c for c in top_ups if stays(zone_of[id(c)])]
+    if left:
+        machine.log(
+            f"Player(s) {_numbers(clients, left)} stay in {[zone_of[id(c)] for c in left]} and top up another time"
+        )
+    return [c for c in top_ups if not _contains(left, c)]
 
 
 def _is_low(health: float, mana: float, health_threshold: float, mana_threshold: float) -> bool:

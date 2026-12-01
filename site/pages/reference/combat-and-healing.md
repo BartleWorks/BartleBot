@@ -81,7 +81,7 @@ Players walk up to the enemy, and once a fight has started, to its duel circle. 
 
 ## Handle Potions { #handle-potions }
 
-Has each player below a health or mana threshold use a potion. With Refill Potions on, players who run out mark their spot, buy more from Hilda Brewer in the Commons, use one if they still need it, and recall.
+Has each player below a health or mana threshold use a potion. With Refill Potions on, when a player runs out, it and every player short of a full set mark their spot, buy more from Hilda Brewer in the Commons, use one if they still need it, and recall.
 
 The bot stops after 5 consecutive failures on this node.
 
@@ -95,8 +95,8 @@ The bot stops after 5 consecutive failures on this node.
 
 **Returns**
 
-- **SUCCESS**: Every player who needed a potion used one, and players who ran out refilled and are back.
-- **FAILURE**: A player who needed to buy wasn't in Mark Zone, couldn't mark for a reason other than mana, couldn't reach the potion shop, or couldn't mark or recall and then couldn't teleport back to another player. Players can be left in the Commons.
+- **SUCCESS**: Every player who needed a potion used one, and players who went to refill are back.
+- **FAILURE**: A player who ran out wasn't in Mark Zone, couldn't mark for a reason other than mana, couldn't reach the potion shop, or couldn't mark or recall and then couldn't teleport back to another player. Players can be left in the Commons.
 
 **Bot options** it adds to the bot's **Options** tab:
 
@@ -109,5 +109,7 @@ The bot stops after 5 consecutive failures on this node.
 With Challenge Mode on, thresholds are measured against the lower maximums the next entry scales players to, so the same thresholds work in both modes. Inside a Challenge Mode dungeon, where the game allows no potions, a player never uses one.
 
 A player with too little mana to mark goes to buy anyway. After buying, it teleports to a player who stayed behind or recalled, by Teleport to Leader, the friends list or the group. So does a player whose recall fails. A teleported player lands beside that player, away from its own starting spot. With Player Realms set to Separate, a player only teleports to one that shared its realm before the trip.
+
+A trip takes as long for every player as for one, so each player short of a full set goes along to top up, and later trips are fewer. A player topping up stays behind when it is outside Mark Zone, in the Dorm or Ravenwood, has too little mana to mark, or its mark fails, and the others go without it.
 
 A purchase that buys nothing, usually for lack of gold, is logged as a warning, and the node goes on.

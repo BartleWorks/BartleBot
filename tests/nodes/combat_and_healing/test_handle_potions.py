@@ -112,6 +112,15 @@ def _depleted_client(zone: str = "WizardCity/WC_Olde_Town") -> FakeClient:
     return c
 
 
+def _short_client(zone: str = "WizardCity/WC_Olde_Town", charge: int = 3) -> FakeClient:
+    """Client above thresholds with some potions but not a full set — a top-up."""
+    c = _well_stocked_client()
+    _potions(c, charge)
+    c.zone_name.return_value = zone
+    c.body.position.return_value = XYZ(0.0, 0.0, 0.0)
+    return c
+
+
 def _no_mana_client(zone: str = "WizardCity/WC_Olde_Town") -> FakeClient:
     """A depleted client with empty mana, as a flee leaves it: it can't mark."""
     c = _depleted_client(zone)
@@ -686,8 +695,8 @@ async def test_full_refill_happy_path():
     assert result == "SUCCESS"
 
 
-async def test_only_depleted_clients_enter_refill():
-    """Well-stocked client is excluded from the buying group."""
+async def test_a_player_with_a_full_set_stays_behind():
+    """A full client has nothing to buy, so it stays where it is."""
     c_ok = _well_stocked_client()
     c_depleted = _depleted_client()
     buy_mock = AsyncMock()
@@ -702,6 +711,154 @@ async def test_only_depleted_clients_enter_refill():
     assert result == "SUCCESS"
     assert buy_mock.call_count == 1
     assert buy_mock.call_args.args[1] is c_depleted
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# run() — players short of a full set top up on a buyer's trip
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _recording(result: str = "SUCCESS", fails: tuple = ()):
+    """A mark or recall stand-in that records who it ran for, failing for `fails`."""
+    seen: list = []
+
+    async def step(_machine, clients, _params):
+        seen.extend(clients)
+        return "FAILURE" if any(clients[0] is f for f in fails) else result
+
+    return seen, step
+
+
+def _bought(buy: AsyncMock) -> list:
+    return [call.args[1] for call in buy.await_args_list]
+
+
+async def test_a_player_short_of_a_full_set_tops_up_on_a_buyers_trip():
+    buyer, short, full = _depleted_client(), _short_client(), _well_stocked_client()
+    marked, mark = _recording()
+    recalled, recall = _recording()
+    buy = AsyncMock(side_effect=_fill)
+    machine = _machine()
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        patch.object(teleport_to_marked_location, "run", new=recall),
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        _trip_ok(),
+    ):
+        result = await hp.run(machine, [buyer, short, full], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _bought(buy) == [buyer, short]
+    assert marked == recalled == [buyer, short]
+    assert short.potions["charge"] == 10
+    assert "Player(s) [1] are out of potions; player(s) [2] top up on the same trip" in [m for m, _ in machine.logs]
+
+
+async def test_players_short_of_a_full_set_start_no_trip():
+    clients = [_short_client(), _short_client(charge=1)]
+    mark = AsyncMock(return_value="SUCCESS")
+
+    with patch.object(mark_location, "run", new=mark):
+        result = await hp.run(_machine(), clients, _PARAMS)
+
+    assert result == "SUCCESS"
+    mark.assert_not_awaited()
+
+
+async def test_a_top_up_outside_mark_zone_stays_and_the_trip_goes_on():
+    buyer, elsewhere = _depleted_client(zone="MyDungeon"), _short_client(zone="OtherZone")
+    marked, mark = _recording()
+    buy = AsyncMock(side_effect=_fill)
+    params = {**_PARAMS, "mark_zone": "MyDungeon"}
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        _RECALL_OK,
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        _trip_ok(),
+    ):
+        result = await hp.run(_machine(), [buyer, elsewhere], params)
+
+    assert result == "SUCCESS"
+    assert marked == [buyer]
+    assert _bought(buy) == [buyer]
+
+
+async def test_a_top_up_in_a_transit_zone_stays_and_the_trip_goes_on():
+    for transit_zone in [hp.DORM_ZONE, hp.RAVENWOOD_ZONE]:
+        buyer, stuck = _depleted_client(), _short_client(zone=transit_zone)
+        buy = AsyncMock(side_effect=_fill)
+
+        with _MARK_OK, _RECALL_OK, patch.object(hp, "_buy_potions_for_client", new=buy), _trip_ok():
+            result = await hp.run(_machine(), [buyer, stuck], _PARAMS)
+
+        assert result == "SUCCESS", transit_zone
+        assert _bought(buy) == [buyer]
+
+
+async def test_a_top_up_with_no_mana_to_mark_stays_instead_of_porting():
+    buyer, broke = _depleted_client(), _short_client()
+    _mana(broke, 0)
+    buy = AsyncMock(side_effect=_fill)
+    calls, ports = _ported(machine := _machine())
+
+    with (
+        _MARK_OK,
+        _RECALL_OK,
+        _mark_button(broke),
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        ports,
+        _trip_ok(),
+    ):
+        result = await hp.run(machine, [buyer, broke], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _bought(buy) == [buyer]
+    assert calls == []
+    assert any("Player(s) [2] couldn't mark" in msg for msg, _ in machine.logs)
+
+
+async def test_a_top_up_whose_mark_fails_stays_and_the_trip_goes_on():
+    """A buyer's failed mark fails the node; a top-up's leaves it behind."""
+    buyer, short = _depleted_client(), _short_client()
+    _marked, mark = _recording(fails=(short,))
+    buy = AsyncMock(side_effect=_fill)
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        _RECALL_OK,
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        _trip_ok(),
+    ):
+        result = await hp.run(_machine(), [buyer, short], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _bought(buy) == [buyer]
+
+
+async def test_a_buyer_with_no_mana_ports_to_a_top_up_that_recalled():
+    broke, short = _no_mana_client(), _short_client()
+    calls, ports = _ported(machine := _machine())
+
+    with _MARK_OK, _RECALL_OK, _mark_button(broke), _buy_fills(), ports, _trip_ok():
+        result = await hp.run(machine, [broke, short], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert calls == [([broke], [short])]
+
+
+async def test_the_commons_shortcut_takes_only_the_top_ups_standing_in_the_commons():
+    buyer, here, away = _depleted_client(zone=COMMONS), _short_client(zone=COMMONS), _short_client()
+    buy = AsyncMock(side_effect=_fill)
+    shop = AsyncMock(return_value=True)
+
+    with patch.object(hp, "_open_potion_shop", new=shop), patch.object(hp, "_buy_potions_for_client", new=buy):
+        result = await hp.run(_machine(), [buyer, here, away], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert shop.await_args.args[1] == [buyer, here]
+    assert _bought(buy) == [buyer, here]
 
 
 async def test_multi_client_refill_uses_per_client_positions():
