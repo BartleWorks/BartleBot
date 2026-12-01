@@ -4,6 +4,7 @@ import asyncio
 import logging
 from enum import Enum, auto
 
+from bartleby.runtime.actions.node_helpers import press_until_shown
 from bartleby.runtime.clients import game_keys
 from bartleby.runtime.game.key_bindings import GameAction
 from bartleby.runtime.paths import (
@@ -54,6 +55,7 @@ from bartleby.runtime.timing import (
     SHOP_CLICK_DELAY,
     SHOP_EXIT_CLICK_INTERVAL,
     SHOP_OPEN_TIMEOUT,
+    TRIGGER_TIMEOUT,
 )
 
 PARAM_SCHEMA: list[ParamField] = [
@@ -493,9 +495,16 @@ async def _buy_all(machine, clients: list, buyers: list) -> None:
 async def _buy_potions_for_client(machine, client, number: int) -> None:
     """
     Buy potions for a single client until fully stocked or gold runs out.
-    Assumes the potion shop window is already open when called. `number` is the client's
-    1-based player number, for the warning a purchase that buys nothing logs.
+    Expects the potion shop window open, and opens it again with X if it is not. `number` is
+    the client's 1-based player number, for the warnings.
+
+    The game drops a click or key press sent while the shop is still animating open, so each
+    step is sent again, Safety Delay apart, until its effect shows: X until the shop shows,
+    and Fill All then Buy until the charge rises (_fill_all_and_buy). A purchase that bought
+    nothing is then one whose clicks landed, usually for lack of gold, and is logged as a
+    warning.
     """
+    safety_delay: float = machine.get_option("Safety Delay", 3.0)
     max_potions = await client.stats.potion_max()
     machine.log(f"Buying potions (max={max_potions})…", logging.DEBUG)
 
@@ -505,27 +514,29 @@ async def _buy_potions_for_client(machine, client, number: int) -> None:
             machine.log(f"Potions full ({charge_before}/{max_potions})", logging.DEBUG)
             break
 
-        # Re-open the shop window if it closed between iterations.
-        if not await node_helpers.is_visible_by_path(client, POTION_SHOP_BASE_PATH):
-            machine.log("Shop closed unexpectedly; re-opening…", logging.DEBUG)
-            await game_keys.press(client, GameAction.INTERACT, 0.1)
-            await node_helpers.poll_until(
-                lambda: node_helpers.is_visible_by_path(client, POTION_SHOP_BASE_PATH),
-                SHOP_OPEN_TIMEOUT,
-                POLL_INTERVAL,
+        # Open the shop again if it is closed: after a purchase that left the player short,
+        # or if it closed before the first. Nothing is pressed while it shows.
+        if not await press_until_shown(
+            client,
+            GameAction.INTERACT,
+            lambda: node_helpers.is_visible_by_path(client, POTION_SHOP_BASE_PATH),
+            interval=safety_delay,
+            timeout=SHOP_OPEN_TIMEOUT,
+        ):
+            machine.log(
+                f"Player {number}'s potion shop did not open again ({charge_before}/{max_potions}); "
+                "it buys no more this trip",
+                logging.WARNING,
             )
+            break
 
-        await node_helpers.click_by_path(client, POTION_FILL_ALL_PATH)
-        await asyncio.sleep(SHOP_CLICK_DELAY)
-        await node_helpers.click_by_path(client, POTION_BUY_PATH)
-        await asyncio.sleep(SHOP_CLICK_DELAY)
-
+        await _fill_all_and_buy(client, charge_before, safety_delay)
         await close_potion_shop(client)
 
         charge_after = await client.stats.potion_charge()
         machine.log(f"Charge after buy: {charge_after}/{max_potions}", logging.DEBUG)
 
-        if charge_after == charge_before:
+        if charge_after <= charge_before:
             # A player with no gold and no mana can't drink, so it ports back still empty.
             machine.log(
                 f"Player {number}'s potion purchase bought nothing ({charge_after}/{max_potions}); "
@@ -534,14 +545,32 @@ async def _buy_potions_for_client(machine, client, number: int) -> None:
             )
             break
 
-        # Re-open the shop for the next purchase iteration.
-        if charge_after < max_potions:
-            await game_keys.press(client, GameAction.INTERACT, 0.1)
-            await node_helpers.poll_until(
-                lambda: node_helpers.is_visible_by_path(client, POTION_SHOP_BASE_PATH),
-                SHOP_OPEN_TIMEOUT,
-                POLL_INTERVAL,
-            )
+
+async def _fill_all_and_buy(client, charge_before: int, safety_delay: float) -> bool:
+    """Click Fill All, then Buy, until the charge rises above `charge_before`. True once it has.
+
+    The charge is the only check, read before every attempt: Buy spends gold, so another goes
+    out only while none has bought anything. Each attempt clicks Fill All first, since a Buy
+    with nothing selected buys nothing. Fill All is a radio button beside Fill One
+    (`GUI/PotionShop.gui`), so clicking it again when it is already selected changes nothing.
+    Attempts are a Safety Delay apart, the charge polled in between, up to TRIGGER_TIMEOUT.
+    """
+
+    async def bought() -> bool:
+        return await client.stats.potion_charge() > charge_before
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TRIGGER_TIMEOUT
+    while not await bought():
+        if loop.time() >= deadline:
+            return False
+        await node_helpers.click_by_path(client, POTION_FILL_ALL_PATH)
+        await asyncio.sleep(SHOP_CLICK_DELAY)
+        await node_helpers.click_by_path(client, POTION_BUY_PATH)
+        wait = min(max(safety_delay, POLL_INTERVAL), max(deadline - loop.time(), 0.0))
+        if await node_helpers.poll_until(bought, wait, POLL_INTERVAL):
+            return True
+    return True
 
 
 async def _short_of_full(clients: list, buyers: list) -> list:

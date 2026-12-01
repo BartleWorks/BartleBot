@@ -1,5 +1,6 @@
 """Unit tests for the handle_potions node."""
 
+import asyncio
 import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -1116,109 +1117,239 @@ async def test_shop_opens_on_second_attempt():
 # _buy_potions_for_client
 # ══════════════════════════════════════════════════════════════════════════════
 
-_SLEEP = patch("asyncio.sleep", new=AsyncMock())
+_SAFETY_DELAY = 0.05
 
 
-async def test_buy_already_full_no_clicks():
-    """Potion charge already at max → loop exits immediately, nothing clicked."""
+class _PotionShop:
+    """Hilda Brewer's shop as _buy_potions_for_client sees it, on one client.
+
+    The first `dropped_x`, `dropped_fill` and `dropped_buy` sends of X, Fill All and Buy are
+    lost, as one sent while the shop is still animating open can be. A Buy that lands with
+    Fill All selected raises the charge `slow` seconds later, to full or by what `gold` still
+    buys, whichever is less. Exit closes the shop and clears the selection.
+    """
+
+    def __init__(
+        self,
+        client: FakeClient,
+        *,
+        charge: int,
+        maximum: int = 10,
+        gold: float = float("inf"),
+        open_: bool = True,
+        dropped_x: float = 0,
+        dropped_fill: float = 0,
+        dropped_buy: float = 0,
+        slow: float = 0.0,
+    ):
+        self.charge, self.gold, self.open, self.selected = charge, gold, open_, False
+        self.dropped = {"x": dropped_x, "fill": dropped_fill, "buy": dropped_buy}
+        self.slow = slow
+        self.lands: tuple[float, int] | None = None
+        self.xs = self.fills = self.buys = self.exits = 0
+        client.stats.potion_max = AsyncMock(return_value=maximum)
+        client.stats.potion_charge = AsyncMock(side_effect=self._charge)
+        client.send_key = AsyncMock(side_effect=self._key)
+        self.maximum = maximum
+
+    @staticmethod
+    def _now() -> float:
+        return asyncio.get_running_loop().time()
+
+    def _lost(self, send: str) -> bool:
+        if self.dropped[send] > 0:
+            self.dropped[send] -= 1
+            return True
+        return False
+
+    async def _charge(self) -> int:
+        if self.lands is not None and self._now() >= self.lands[0]:
+            self.charge, self.lands = self.lands[1], None
+        return self.charge
+
+    async def _key(self, code, _seconds=0):
+        if code == Keycode.X:
+            self.xs += 1
+            if not self._lost("x"):
+                self.open = True
+
+    async def _visible(self, _client, path):
+        return path == hp.POTION_SHOP_BASE_PATH and self.open
+
+    async def _click(self, _client, path):
+        if path == hp.POTION_EXIT_PATH:
+            self.exits += 1
+            self.open = self.selected = False
+        elif path == hp.POTION_FILL_ALL_PATH:
+            self.fills += 1
+            if not self._lost("fill"):
+                self.selected = True
+        elif path == hp.POTION_BUY_PATH:
+            self.buys += 1
+            if not self._lost("buy") and self.selected and self.lands is None:
+                bought = int(min(self.maximum - self.charge, self.gold))
+                self.gold -= bought
+                self.lands = (self._now() + self.slow, self.charge + bought)
+        return True
+
+    @contextmanager
+    def patched(self, monkeypatch, timeout: float = 0.5):
+        """The shop's reads and clicks, with every wait compressed but the Safety Delay."""
+        set_helper(monkeypatch, "POLL_INTERVAL", 0.001)
+        monkeypatch.setattr(hp, "POLL_INTERVAL", 0.001)
+        monkeypatch.setattr(hp, "SHOP_CLICK_DELAY", 0.001)
+        monkeypatch.setattr(hp, "TRIGGER_TIMEOUT", timeout)
+        monkeypatch.setattr(hp, "SHOP_OPEN_TIMEOUT", timeout)
+        monkeypatch.setattr(hp, "SHOP_EXIT_CLICK_INTERVAL", 0.001)
+        with (
+            patch_helper("is_visible_by_path", new=AsyncMock(side_effect=self._visible)),
+            patch_helper("click_by_path", new=AsyncMock(side_effect=self._click)),
+        ):
+            yield
+
+
+def _shopper() -> FakeMachine:
+    return FakeMachine(options={"Safety Delay": _SAFETY_DELAY})
+
+
+def _warnings(machine: FakeMachine) -> list[str]:
+    return [msg for msg, level in machine.logs if level == logging.WARNING]
+
+
+async def test_buy_already_full_no_clicks(monkeypatch):
+    """Potion charge already at max: nothing is clicked or pressed."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 10
-    client.stats.potion_charge.return_value = 10
-    click_mock = AsyncMock()
-    click_patch = patch_helper("click_by_path", new=click_mock)
+    shop = _PotionShop(client, charge=10)
 
-    with click_patch, _SLEEP:
-        await hp._buy_potions_for_client(_machine(), client, 1)
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
 
-    click_mock.assert_not_called()
+    assert (shop.xs, shop.fills, shop.buys, shop.exits) == (0, 0, 0, 0)
 
 
-async def test_buy_once_to_full():
-    """One purchase brings charge to max — exactly FILL_ALL + BUY clicked once each."""
+async def test_buy_once_to_full(monkeypatch):
+    """One purchase brings the charge to max: Fill All and Buy once each, then Exit."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 2
-    # charge_before(iter1)=1, charge_after(iter1)=2, charge_before(iter2)=2 → full, break.
-    client.stats.potion_charge.side_effect = [1, 2, 2]
+    shop = _PotionShop(client, charge=1)
+    machine = _shopper()
 
-    click_mock = AsyncMock()
-    click_patch = patch_helper("click_by_path", new=click_mock)
-    vis_patch = patch_helper(
-        "is_visible_by_path",
-        new=AsyncMock(
-            side_effect=[
-                True,  # open check: shop is open
-                False,  # close loop: exits immediately (shop already closed)
-            ]
-        ),
-    )
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(machine, client, 1)
 
-    with click_patch, vis_patch, _SLEEP:
-        await hp._buy_potions_for_client(_machine(), client, 1)
-
-    # click_by_path called for FILL_ALL and BUY (2 calls total).
-    assert click_mock.call_count == 2
+    assert shop.charge == 10
+    assert (shop.xs, shop.fills, shop.buys, shop.exits) == (0, 1, 1, 1)
+    assert _warnings(machine) == []
 
 
-async def test_buy_stops_on_unchanged_charge():
-    """If charge doesn't increase after purchase (out of gold), loop breaks."""
+async def test_buy_stops_on_unchanged_charge(monkeypatch):
+    """Clicks that landed and bought nothing (out of gold) stop the purchase, saying so."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 10
-    # charge_before=5, charge_after=5 — no change
-    client.stats.potion_charge.side_effect = [5, 5]
+    shop = _PotionShop(client, charge=5, gold=0)
+    machine = _shopper()
 
-    click_mock = AsyncMock()
-    click_patch = patch_helper("click_by_path", new=click_mock)
-    vis_patch = patch_helper(
-        "is_visible_by_path",
-        new=AsyncMock(
-            side_effect=[
-                True,  # open check
-                False,  # close loop exits
-            ]
-        ),
-    )
-
-    machine = _machine()
-    with click_patch, vis_patch, _SLEEP:
+    with shop.patched(monkeypatch, timeout=0.2):
         await hp._buy_potions_for_client(machine, client, 3)
 
-    # Tried once (FILL_ALL + BUY), then stopped, saying so: the node still reports SUCCESS.
-    assert click_mock.call_count == 2
-    assert [msg for msg, level in machine.logs if level == logging.WARNING] == [
-        "Player 3's potion purchase bought nothing (5/10); gold may have run out"
-    ]
+    assert shop.charge == 5
+    assert shop.buys > 1  # Buy was sent again while the charge stayed put, and spent nothing
+    assert shop.fills == shop.buys  # each one after Fill All
+    assert shop.exits == 1
+    assert _warnings(machine) == ["Player 3's potion purchase bought nothing (5/10); gold may have run out"]
 
 
-async def test_buy_reopens_shop_if_closed_at_start_of_iteration():
-    """If shop is closed at the top of a buy loop, sends X to re-open it."""
+async def test_buy_reopens_shop_if_closed_at_start_of_iteration(monkeypatch):
+    """A shop closed before the first purchase is opened again with X, then bought from."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 10
-    # charge_before=5, charge_after=5 — stops after one attempt
-    client.stats.potion_charge.side_effect = [5, 5]
+    shop = _PotionShop(client, charge=5, open_=False)
 
-    click_patch = patch_helper("click_by_path", new=AsyncMock())
-    vis_patch = patch_helper(
-        "is_visible_by_path",
-        new=AsyncMock(
-            side_effect=[
-                False,  # open check: shop closed → triggers send_key(X) + wait_until
-                True,  # wait_until re-open: done
-                False,  # close loop exits
-            ]
-        ),
-    )
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
 
-    with (
-        click_patch,
-        vis_patch,
-        _SLEEP,
-        patch.object(hp, "SHOP_OPEN_TIMEOUT", 0.01),
-        patch.object(hp, "POLL_INTERVAL", 0),
-    ):
-        await hp._buy_potions_for_client(_machine(), client, 1)
+    assert shop.xs == 1
+    assert shop.charge == 10
 
-    x_presses = [c for c in client.send_key.call_args_list if c.args[0] == Keycode.X]
-    assert len(x_presses) >= 1
+
+async def test_a_dropped_x_is_pressed_again_until_the_shop_shows(monkeypatch):
+    """One X press used to be all: a dropped one left the shop shut, and Fill All and Buy clicked nothing."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=5, open_=False, dropped_x=1)
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
+
+    assert shop.xs == 2
+    assert shop.charge == 10
+
+
+async def test_a_shop_that_never_opens_again_buys_nothing_and_says_why(monkeypatch):
+    client = FakeClient()
+    shop = _PotionShop(client, charge=5, open_=False, dropped_x=float("inf"))
+    machine = _shopper()
+
+    with shop.patched(monkeypatch, timeout=0.2):
+        await hp._buy_potions_for_client(machine, client, 2)
+
+    assert shop.xs > 1
+    assert (shop.fills, shop.buys) == (0, 0)
+    assert _warnings(machine) == ["Player 2's potion shop did not open again (5/10); it buys no more this trip"]
+
+
+async def test_a_partial_purchase_opens_the_shop_again_for_the_next(monkeypatch):
+    """Gold for 4 of the 9 missing: buy them, open the shop again, and stop when nothing more is bought."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=1, gold=4)
+    machine = _shopper()
+
+    with shop.patched(monkeypatch, timeout=0.2):
+        await hp._buy_potions_for_client(machine, client, 1)
+
+    assert shop.charge == 5
+    assert shop.xs == 1
+    assert shop.fills == shop.buys > 2
+    assert shop.exits == 2
+    assert _warnings(machine) == ["Player 1's potion purchase bought nothing (5/10); gold may have run out"]
+
+
+async def test_a_dropped_fill_all_is_clicked_again_before_the_next_buy(monkeypatch):
+    """A Buy with Fill All unselected buys nothing; the next attempt selects it and buys."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=2, dropped_fill=1)
+    machine = _shopper()
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(machine, client, 1)
+
+    assert (shop.fills, shop.buys) == (2, 2)
+    assert shop.charge == 10
+    assert shop.exits == 1
+    assert _warnings(machine) == []
+
+
+async def test_a_dropped_buy_is_clicked_again(monkeypatch):
+    """A lost Buy used to send the player back short of potions, logged as out of gold."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=2, dropped_buy=1)
+    machine = _shopper()
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(machine, client, 1)
+
+    assert shop.buys == 2
+    assert shop.charge == 10
+    assert shop.exits == 1
+    assert _warnings(machine) == []
+
+
+async def test_a_slow_charge_is_waited_for_without_a_second_buy(monkeypatch):
+    """Buy spends gold: one that landed is seen in the charge before another could go out."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=2, slow=_SAFETY_DELAY / 2)
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
+
+    assert shop.buys == 1
+    assert shop.charge == 10
 
 
 # ══════════════════════════════════════════════════════════════════════════════
