@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from bartleby.qt.global_hotkeys import ID_BASE_AUTHORING, ID_BASE_SPEED_AUTHORING, GlobalHotkeys
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.game.game_keybindings import GameBinding
 
 from bartlebot import app_controller
@@ -251,7 +252,7 @@ def test_a_run_disarms_the_keys():
 
 
 def _tools() -> AuthoringTools:
-    return AuthoringTools(clients=lambda: [], bot_config=lambda: None, speed_multiplier=lambda: 5.0)
+    return AuthoringTools(clients=lambda: [], bot_config=lambda: None, speed_multiplier=lambda: 5.0, arbiter=Arbiter())
 
 
 async def test_the_toggle_flips_through_perform():

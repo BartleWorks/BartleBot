@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.combat import fight as core_fight
 from bartleby.shared.strategy_models import one_at_a_time
 from wizwalker import XYZ
@@ -144,7 +145,7 @@ async def test_a_lone_fighter_fights_at_once_then_goes_to_the_hub_and_recovery(f
     """A single-client bot has no anchor, so the hub, then recovery (for most bots, a soft relog)."""
     fighter = _client()
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
     during: list[tuple] = []
     combat.fights.on_start = lambda _c, _w: during.append((machine.is_paused, machine.is_ambient_combat_active))
 
@@ -165,7 +166,7 @@ async def test_the_duels_order_goes_to_the_runner(fast, combat):
     helper.in_battle.return_value = True
     orders = []
     combat.fights.on_start = lambda _client, watch: orders.append(watch.order)
-    machine = BotMachine(clients=[helper, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[helper, fighter], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -181,7 +182,7 @@ async def test_the_strategy_is_resolved_per_slot_and_drops_are_credited_to_it(fa
     see_each_other(fighter)
     elsewhere.zone_name.return_value = "Elsewhere"
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[elsewhere, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[elsewhere, fighter], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -201,7 +202,7 @@ async def test_an_eligible_helper_joins_and_the_fighter_waits_for_it(fast, comba
             helper_in_when_fighter_started.append(helper.in_battle.return_value)
 
     combat.fights.on_start = on_start
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -217,7 +218,9 @@ async def test_a_client_on_another_realm_or_in_another_zone_is_left_alone(fast, 
     see_each_other(other_zone)
     other_zone.zone_name.return_value = "Elsewhere"
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, other_realm, other_zone], config=_config(), node_registry={})
+    machine = BotMachine(
+        arbiter=Arbiter(), clients=[fighter, other_realm, other_zone], config=_config(), node_registry={}
+    )
 
     await _session(machine, combat)
 
@@ -242,7 +245,7 @@ async def test_a_client_that_walks_into_the_fight_on_its_own_gets_its_combat_run
             gate.set()
 
     combat.fights.on_start = on_start
-    machine = BotMachine(clients=[fighter, walker], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, walker], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -266,7 +269,7 @@ async def test_a_bystander_pulled_into_a_second_fight_gets_its_combat_run(fast, 
             gate.set()
 
     combat.fights.on_start = on_start
-    machine = BotMachine(clients=[fighter, bystander], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, bystander], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -277,7 +280,7 @@ async def test_a_fight_that_raises_on_one_client_still_collects_drops_and_resume
     fighter = _client()
     fighter.in_battle.return_value = True
     combat.fights.raises = RuntimeError("SprintyCombat lost the duel window")
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -326,7 +329,7 @@ async def test_a_helper_from_another_zone_ports_in_joins_and_the_bot_recovers(fa
             helper_in_when_fighter_started.append(helper.in_battle.return_value)
 
     combat.fights.on_start = on_start
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     ports = _ports(machine, fighter)
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", ports)
@@ -347,7 +350,7 @@ async def test_a_helper_from_another_realm_of_the_zone_goes_home_and_the_state_r
     see_each_other(helper)
     fighter.in_battle.return_value = True
     _join_on_walk(helper)
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", _ports(machine, fighter))
 
@@ -364,7 +367,7 @@ async def test_a_helper_landed_in_the_fight_by_its_port_does_not_walk_to_it(fast
     see_each_other(fighter)
     see_each_other(helper)
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     ports = _ports(machine, fighter)
 
@@ -387,7 +390,7 @@ async def test_a_refused_port_is_dropped_and_the_fight_goes_ahead(fast, combat, 
     see_each_other(refused)
     refused.zone_name.return_value = "Elsewhere"
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, refused], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, refused], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", _ports(machine, fighter, refused=[refused]))
 
@@ -403,7 +406,7 @@ async def test_a_separate_bot_never_ports(fast, combat, monkeypatch):
     see_each_other(fighter)
     see_each_other(other_realm)
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, other_realm], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, other_realm], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     _separate(machine)
     ports = _ports(machine, fighter)
@@ -422,7 +425,7 @@ async def test_no_port_map_skips_porting(fast, combat, monkeypatch):
     see_each_other(other_zone)
     other_zone.zone_name.return_value = "Elsewhere"
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, other_zone], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, other_zone], config=_config(), node_registry={})
     assert machine.port_map is None
     ports = _ports(machine, fighter)
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", ports)
@@ -442,7 +445,7 @@ async def test_a_helper_returns_to_its_start_and_the_fighter_goes_to_the_nearest
     fighter, helper = _client(x=0.0), _client(x=2000.0)
     fighter.in_battle.return_value = True
     _join_on_walk(helper)
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -458,7 +461,7 @@ async def test_a_fighter_can_anchor_on_a_client_on_another_realm(fast, combat):
     see_each_other(fighter)
     see_each_other(far, near)
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, far, near], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, far, near], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -475,7 +478,7 @@ async def test_an_anchor_near_a_mob_is_passed_over(fast, combat):
     mob.location.return_value = XYZ(1200.0, 0.0, 0.0)
     risky.get_mobs.return_value = [mob]
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, risky, safe], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, risky, safe], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -493,7 +496,7 @@ async def test_a_failed_arrival_check_sends_that_player_to_the_hub(fast, combat)
         fighter.get_mobs.return_value = [mob]
 
     fighter.walk_to.side_effect = arrive
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -510,7 +513,7 @@ async def test_a_walk_to_a_safe_spot_that_fails_sends_that_player_to_the_hub(fas
     fighter.in_battle.return_value = True
     _join_on_walk(helper)
     fighter.walk_to.return_value = WalkEnd.NO_ROUTE  # the anchor is behind a gate, say
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -532,7 +535,7 @@ async def test_a_low_player_collects_wisps_before_anyone_moves(fast, combat):
         order.append("moved")
 
     fighter.walk_to.side_effect = moved
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -552,7 +555,7 @@ async def test_a_fled_fight_collects_hub_wisps_then_goes_to_recovery(fast, comba
         client.calc_mana_ratio.return_value = 0.0
 
     combat.fights.on_start = flee
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -566,7 +569,7 @@ async def test_a_flee_from_the_idle_popup_ends_the_session_as_a_fled_fight(fast,
     """The machine's idle watcher clicks the popup's Flee and reports it through note_fled (#203)."""
     fighter = _client()
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
 
     def idle_flee(client, _watch):
         machine._ambient_session.note_fled(client)
@@ -588,7 +591,7 @@ async def test_an_exception_in_the_session_goes_to_recovery_and_still_resumes(fa
     fighter = _client()
     fighter.in_battle.return_value = True
     combat.resolve.side_effect = RuntimeError("strategy file unreadable")
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
 
     task = asyncio.create_task(machine._ambient_combat_watcher())
     await _until(lambda: combat.resolve.called and not machine.is_paused)
@@ -603,7 +606,7 @@ async def test_a_bot_with_no_recovery_state_runs_the_interrupted_state_again(fas
     fighter.in_battle.return_value = True
     config = _config()
     del config["recovery_state"]
-    machine = BotMachine(clients=[fighter], config=config, node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=config, node_registry={})
     caplog.set_level(logging.WARNING, logger="bartlebot.bot.machine")
 
     await _session(machine, combat)
@@ -619,7 +622,7 @@ async def test_a_bot_with_no_recovery_state_runs_the_interrupted_state_again(fas
 
 def test_the_third_flee_in_the_window_stops_the_bot_with_a_reason():
     stopped: list[str] = []
-    machine = BotMachine(clients=[], config=_config(), node_registry={}, on_stopped=stopped.append)
+    machine = BotMachine(arbiter=Arbiter(), clients=[], config=_config(), node_registry={}, on_stopped=stopped.append)
 
     assert machine.note_flee() is False
     assert machine.note_flee() is False
@@ -634,7 +637,7 @@ def test_flees_outside_the_window_do_not_count(monkeypatch):
 
     now = [1000.0]
     monkeypatch.setattr(machine_module.time, "monotonic", lambda: now[0])
-    machine = BotMachine(clients=[], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[], config=_config(), node_registry={})
 
     machine.note_flee()
     machine.note_flee()
@@ -652,7 +655,7 @@ async def test_no_fight_is_taken_over_while_the_fsm_is_in_handle_combat(fast, co
     """handle_combat is already fighting it; a second SprintyCombat would contend for the same cards."""
     battling = _client()
     battling.in_battle.return_value = True
-    machine = BotMachine(clients=[battling], config=_config(initial="fight"), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[battling], config=_config(initial="fight"), node_registry={})
     machine.pause = MagicMock(wraps=machine.pause)
 
     task = asyncio.create_task(machine._ambient_combat_watcher())
@@ -672,7 +675,7 @@ async def test_a_fight_the_fsm_reaches_first_is_left_to_handle_combat(fast, comb
     starts a second fight.
     """
     battling = _client()
-    machine = BotMachine(clients=[battling], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[battling], config=_config(), node_registry={})
     machine.pause = MagicMock(wraps=machine.pause)
 
     async def in_battle():
@@ -695,7 +698,7 @@ async def test_a_fight_is_fled_at_the_ambient_time_limit(fast, combat, monkeypat
     monkeypatch.setattr(ambient_combat, "AMBIENT_COMBAT_MAX_DURATION", 0.01)
     fighter = _client()
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
 
     async def fight(client, _dsl, watch, number=None):
         # Stands in for SprintyCombat: flees at the first planning phase that says to.
@@ -725,7 +728,7 @@ async def test_a_helper_back_at_its_start_is_arrival_checked_too(fast, combat):
             helper.get_mobs.return_value = [mob]
 
     helper.walk_to.side_effect = walk
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -744,7 +747,7 @@ async def test_a_helper_that_never_got_in_goes_home(fast, combat, monkeypatch):
         helper.body.position.return_value = where  # moves, but the fight never takes it
 
     helper.walk_to.side_effect = walk
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
 
     await _session(machine, combat)
 
@@ -762,7 +765,7 @@ async def test_a_pause_taken_during_the_fight_outlasts_it(fast, combat, caplog, 
     """
     fighter = _client()
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
     release = asyncio.Event()
     combat.fights.hold[fighter] = release
 
@@ -791,7 +794,7 @@ async def test_settle_fights_fights_a_player_still_in_battle_and_leaves_the_fsm_
     """Recovery holds the FSM paused, which keeps the watchers off; settling fights for them."""
     fighter = _client()
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
     machine.pause()
 
     await machine.settle_fights()
@@ -820,7 +823,7 @@ async def test_settle_fights_flees_an_idle_popup_and_counts_it(fast, combat, mon
 
     set_helper(monkeypatch, "is_visible_by_path", is_visible)
     set_helper(monkeypatch, "click_by_path", click)
-    machine = BotMachine(clients=[idle], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[idle], config=_config(), node_registry={})
     machine.pause()
 
     await machine.settle_fights()
@@ -831,7 +834,7 @@ async def test_settle_fights_flees_an_idle_popup_and_counts_it(fast, combat, mon
 
 
 async def test_settle_fights_does_nothing_with_no_fight(fast, combat):
-    machine = BotMachine(clients=[_client(), _client(2000.0)], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[_client(), _client(2000.0)], config=_config(), node_registry={})
     machine.pause()
 
     await machine.settle_fights()
@@ -845,7 +848,7 @@ async def test_settle_fights_never_raises(fast, combat):
     fighter = _client()
     fighter.in_battle.return_value = True
     combat.resolve.side_effect = RuntimeError("strategy file unreadable")
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
     machine.pause()
 
     await machine.settle_fights()
@@ -861,7 +864,7 @@ async def test_settle_fights_brings_a_relaunched_player_back_into_the_fight(fast
     relaunched.zone_name.return_value = "Outside the dungeon"
     fighter.in_battle.return_value = True
     _join_on_walk(relaunched)
-    machine = BotMachine(clients=[fighter, relaunched], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, relaunched], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", _ports(machine, fighter))
     machine.pause(PauseHold.RECOVERY)
@@ -884,7 +887,7 @@ async def test_settle_fights_hands_back_the_fighters_when_a_relaunched_player_ca
     release = asyncio.Event()
     for fighter in fighters:
         combat.fights.hold[fighter] = release  # the fight would go on without the log out
-    machine = BotMachine(clients=[*fighters, relaunched], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[*fighters, relaunched], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", _ports(machine, fighters[0], refused=[relaunched]))
     machine.pause(PauseHold.RECOVERY)
@@ -905,7 +908,7 @@ async def test_settle_fights_with_no_way_to_port_hands_back_the_fighters_at_once
     see_each_other(relaunched)
     relaunched.zone_name.return_value = "Outside the dungeon"
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, relaunched], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, relaunched], config=_config(), node_registry={})
     machine.pause(PauseHold.RECOVERY)
 
     leaving = await machine.settle_fights([relaunched])
@@ -921,7 +924,7 @@ async def test_settle_fights_fights_on_for_a_player_no_recovery_relaunched(fast,
     see_each_other(other)
     other.zone_name.return_value = "Elsewhere"
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, other], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, other], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", _ports(machine, fighter, refused=[other]))
     machine.pause(PauseHold.RECOVERY)
@@ -937,7 +940,7 @@ async def test_a_stop_ends_the_settling_fight_and_moves_nobody(fast, combat):
     fighter = _client()
     fighter.in_battle.return_value = True
     combat.fights.hold[fighter] = asyncio.Event()  # never released: only the stop ends it
-    machine = BotMachine(clients=[fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
     machine.pause(PauseHold.RECOVERY)
 
     settling = asyncio.create_task(machine.settle_fights())
@@ -967,7 +970,11 @@ async def test_settle_fights_cancels_the_combat_node_still_fighting_and_uses_its
     config = _config(initial="fight")
     config["states"][1]["params"] = {"use_default_strategy": False}
     machine = BotMachine(
-        clients=[fighter], config=config, node_registry={"handle_combat": fighting_node}, stop_grace_period=0.1
+        arbiter=Arbiter(),
+        clients=[fighter],
+        config=config,
+        node_registry={"handle_combat": fighting_node},
+        stop_grace_period=0.1,
     )
     run = asyncio.create_task(machine.run())
     await _until(lambda: machine.state == "fight" and machine._current_node_task is not None)
@@ -989,7 +996,7 @@ async def test_a_session_handing_players_back_for_a_logout_keeps_the_relaunched_
     see_each_other(relaunched)
     relaunched.zone_name.return_value = "Outside the dungeon"
     fighter.in_battle.return_value = True
-    machine = BotMachine(clients=[fighter, relaunched], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, relaunched], config=_config(), node_registry={})
     machine.pause(PauseHold.RECOVERY)
     machine.note_logged_in([relaunched.window_handle])
 
@@ -1006,7 +1013,7 @@ async def test_a_session_that_fights_forgets_its_players_fresh_logins(fast, comb
     helper.zone_name.return_value = "Elsewhere"
     fighter.in_battle.return_value = True
     _join_on_walk(helper)
-    machine = BotMachine(clients=[fighter, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, helper], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     monkeypatch.setattr(ambient_combat.port_map, "port_waves", _ports(machine, fighter))
     machine.pause(PauseHold.RECOVERY)

@@ -8,6 +8,8 @@ docs/RETURN_ROUTING.md.
 
 import asyncio
 
+from bartleby.runtime.arbiter import Arbiter
+
 from bartlebot.bot.machine import MAX_REPEATED_RECOVERIES, BotMachine
 
 # state_a advances to state_b on SUCCESS and routes nothing else. state_c is the
@@ -31,6 +33,7 @@ CONFIG = {
 
 def make_machine(node_fn, config=None, **kwargs):
     return BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=config or CONFIG,
         node_registry={"mock": node_fn},

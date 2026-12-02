@@ -9,6 +9,7 @@ import asyncio
 from unittest.mock import MagicMock
 
 from bartleby.qt.title_bar.title_bar import TitleBar
+from bartleby.runtime.arbiter import Arbiter
 from PyQt6.QtCore import QObject
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenuBar, QWidget
@@ -41,6 +42,7 @@ class _Controller(QObject):
             MagicMock(),
             MagicMock(),
             MagicMock(),
+            arbiter=Arbiter(),
             on_run_starting=lambda: None,
             on_run_ended=lambda: None,
         )

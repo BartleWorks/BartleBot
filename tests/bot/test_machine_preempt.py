@@ -11,6 +11,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.combat import fight as core_fight
 
 from bartlebot.bot.machine import BotMachine
@@ -62,6 +63,7 @@ async def _done_node(*_args):
 def _machine(node, node_type: str = "work", clients=None) -> tuple[BotMachine, list]:
     transitions: list[tuple[str, str, str]] = []
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=clients or [],
         config=_config(node_type),
         node_registry={node_type: node, "done": _done_node},
@@ -222,7 +224,9 @@ async def test_a_relog_node_sees_a_fresh_login_and_any_other_node_forgets_it():
         seen["next"] = machine.is_freshly_logged_in(player)
         return "SUCCESS"
 
-    machine = BotMachine(clients=[], config=_config("relog"), node_registry={"relog": relog_node, "done": next_node})
+    machine = BotMachine(
+        arbiter=Arbiter(), clients=[], config=_config("relog"), node_registry={"relog": relog_node, "done": next_node}
+    )
     machine.pause()
     task = asyncio.create_task(machine.run())
     await asyncio.sleep(0)  # a run starts with no fresh logins; this one is held, as recovery holds it

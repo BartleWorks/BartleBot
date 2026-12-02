@@ -674,3 +674,36 @@ https://claude.ai/artifact/QsR1LoSGKn5rCnJRgYq9xx
 
 No feature doc yet: each stage's sub-issue restates its part. The review's decks groundwork went
 to the Deck building epic, and its packaging groundwork to BartleBuddy #4.
+
+## BartleBot on the arbiter
+
+Epic #301: every key and click BartleBot sends to a game goes through a lease on one arbiter,
+the one core already gives BartleBuddy, so the game view can resize running games to fit their
+tiles, first while no bot runs and then during a run, without a resize ever landing in the
+middle of a card click or a quicksell page. https://claude.ai/artifact/MuhGHJT2NzhyVerXmkHife
+
+**In progress. The page is kept current while the stages land.** Every stage is in milestone
+0.4.0, the user's choice of 2026-12-02.
+
+| stage | issue | what | status |
+|---|---|---|---|
+| 1 | #244 | measure the run's polling load on the GUI thread, and consolidate it only if the numbers say so | |
+| 2 | #360 | one arbiter for the app, and the authoring tools leasing every input on it | landed |
+| 3 | #308 | resize running games while no bot runs, behind a setting that ships off | |
+| 4 | #361 | combat, the watchers that press and recovery under leases; the holder in the run trace | |
+| 5 | #362 | every node's clicks under a lease, through `machine.hold` (after `click-retries`) | |
+| 6 | #363 | resize during a run, down to the run floor (after core #44) | |
+
+No feature doc yet. `bartlebot/bot/CLAUDE.md`, *The arbiter is handed in*, and the docstrings
+of `clients/authoring_tools.py` and `clients/gone_clients.py` say how the one arbiter is made,
+shared and kept; core's `bartleby/runtime/CLAUDE.md`, *Every input goes through an arbiter
+lease*, is the rule.
+
+The rules every stage keeps:
+
+- **A lease covers a step, never a whole node**, and never a wait for the game: a node's own walk
+  would claim its client again, and the dialogue watcher a node waits on would be shut out.
+- **Memory reads take no lease**, and the watchers never wait for one.
+- **A run behaves exactly as before**: leases change who may press when, never what a bot does.
+- **Nothing on the restricted-zone stop's path awaits a lease** (`docs/RESTRICTED_ZONES.md`).
+- **Only `AppController` makes an `Arbiter`** (`tests/test_app_controller.py`).

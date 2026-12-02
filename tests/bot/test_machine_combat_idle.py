@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from bartleby.runtime import timing
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.paths import COMBAT_AFK_FLEE_PATH, COMBAT_AFK_WINDOW_PATH
 
 from bartlebot.bot.machine import BotMachine, PauseHold
@@ -89,6 +90,7 @@ def popups(monkeypatch) -> _Popups:
 def _machine(node, node_type: str = "work", clients=None) -> tuple[BotMachine, _Node]:
     recover = _Node()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=clients if clients is not None else [FakeClient(), FakeClient()],
         config=_config(node_type),
         node_registry={node_type: node, "recover": recover},

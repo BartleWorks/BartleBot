@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 
 from bartleby.qt.theming.theme import THEME
+from bartleby.runtime.arbiter import Arbiter
 from PyQt6.QtWidgets import QWidget
 
 from bartlebot.bot.machine import BotMachine
@@ -209,6 +210,7 @@ async def test_every_write_of_a_run_shows_while_it_is_live(qapp):
     bot = _bot()
     registry = {**NODE_REGISTRY, "work": work, "done": done}
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=bot.to_machine_config(node_specs=NODE_SPECS),
         node_registry=registry,
@@ -243,6 +245,7 @@ async def test_a_section_that_raises_never_stops_the_run(qapp, monkeypatch, capl
 
     bot = _bot()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=bot.to_machine_config(node_specs=NODE_SPECS),
         node_registry={**NODE_REGISTRY, "work": work, "done": done},

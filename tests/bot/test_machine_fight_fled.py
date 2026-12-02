@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from bartleby.runtime.arbiter import Arbiter
+
 from bartlebot.bot.machine import BotMachine
 from bartlebot.bot.schema import BotConfig, StateModel, TransitionModel
 from bartlebot.combat.combat_resolution import Level
@@ -42,6 +44,7 @@ def _machine(on_fight_fled) -> tuple[BotMachine, list[str]]:
 
     bot = _bot()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=bot.to_machine_config(node_specs=NODE_SPECS),
         node_registry={"flee": _flee, "done": done},

@@ -10,6 +10,7 @@ import asyncio
 import logging
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 
 from bartlebot.bot.machine import BotMachine
 
@@ -29,7 +30,9 @@ TWO_STATE_CONFIG = {
 
 
 def _machine(walk, fight):
-    return BotMachine(clients=[], config=TWO_STATE_CONFIG, node_registry={"walk": walk, "fight": fight})
+    return BotMachine(
+        arbiter=Arbiter(), clients=[], config=TWO_STATE_CONFIG, node_registry={"walk": walk, "fight": fight}
+    )
 
 
 @pytest.fixture

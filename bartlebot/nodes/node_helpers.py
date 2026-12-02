@@ -7,12 +7,14 @@ is BartleBot's: zones, the run's prompts, recovery and gathering the group.
 """
 
 import asyncio
+import contextlib
 import enum
 import fnmatch
 import logging
 import math
 import re
 from collections.abc import Awaitable, Callable, Collection
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -924,8 +926,7 @@ async def in_expected_zone(machine, clients: list, zone: str, poll_interval: flo
     return False
 
 
-import contextlib  # noqa: E402 -- beside the one switch that uses them
-import contextvars  # noqa: E402
+import contextvars  # noqa: E402 -- beside the one switch that uses it
 
 _straggler_recovery: contextvars.ContextVar[bool] = contextvars.ContextVar("straggler_recovery", default=True)
 
@@ -1384,11 +1385,17 @@ async def gather_at_player(
     *,
     poll_interval: float = POLL_INTERVAL,
     only: Collection[int] | None = None,
+    hold: Callable[[list], AbstractAsyncContextManager] | None = None,
 ) -> bool:
     """Port every client but `clients[target_index]` onto that player, and confirm they are with it.
 
     `only` narrows the movers to those indices, for a caller that knows the rest are already
     with the target; players keep their numbers in the log either way.
+
+    `hold`, given the movers, is what the friends-list clicks are made under: the authoring
+    tools' TP to player passes ``Owner.HOTKEY`` leases on them. It covers the clicks and the
+    sign each port started, never the loading screens after, and the target, which nothing
+    here clicks on, is never held.
 
     The hooked-player half of teleport_to_friend.
     Because the target is one of ours, its zone and position are readable, which makes this
@@ -1442,15 +1449,16 @@ async def gather_at_player(
     )
 
     try:
-        result = await port_to_friend(
-            movers,
-            target_name.lower(),
-            trigger_timeout=TRIGGER_TIMEOUT,
-            ceiling=ZONE_CHANGE_TIMEOUT,
-            poll_interval=poll_interval,
-            maybe_there=beside,
-            target=target,
-        )
+        async with contextlib.nullcontext() if hold is None else hold(movers):
+            result = await port_to_friend(
+                movers,
+                target_name.lower(),
+                trigger_timeout=TRIGGER_TIMEOUT,
+                ceiling=ZONE_CHANGE_TIMEOUT,
+                poll_interval=poll_interval,
+                maybe_there=beside,
+                target=target,
+            )
     except ValueError:
         # The message names the player it could not find, so it stays out of the log.
         machine.log(f"FAILURE: P{target_no} is not on the online friends list of every player", logging.WARNING)

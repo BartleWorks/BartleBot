@@ -17,6 +17,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 
 from bartlebot.nodes import combat_runner
 from tests.conftest import FakeClient, FakeMachine
@@ -184,6 +185,7 @@ async def test_set_clients_prunes_departed_baselines_and_keeps_survivors():
 
     staying, leaving = FakeClient(), FakeClient()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[staying, leaving],
         config={"states": [], "transitions": [], "initial": ""},
         node_registry={},
@@ -225,7 +227,9 @@ async def test_a_new_fights_poll_replaces_the_last_without_reporting_a_drop_twic
 async def test_the_machine_cancels_the_previous_drop_poll_and_waits_without_cancelling():
     from bartlebot.bot.machine import BotMachine
 
-    machine = BotMachine(clients=[], config={"states": [], "transitions": [], "initial": ""}, node_registry={})
+    machine = BotMachine(
+        arbiter=Arbiter(), clients=[], config={"states": [], "transitions": [], "initial": ""}, node_registry={}
+    )
     release = asyncio.Event()
     old = asyncio.create_task(asyncio.Event().wait())
     new = asyncio.create_task(release.wait())

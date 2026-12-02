@@ -9,22 +9,31 @@ Deimos user reaches for while multiboxing:
   half, run outside a bot.
 * **Speed** multiplies every player's walking speed, up to 2.0x, and keeps it multiplied
   across zone changes -- the game rewrites the value on every door. It is core's
-  ``SpeedBoost``, on an arbiter of its own: a run, the one other thing that presses, switches
-  it off first.
+  ``SpeedBoost``.
 * **Auto-combat** fights any battle a player is pulled into, with the open bot's default
-  Duel Strategy, or the built-in one when it has none.
+  Duel Strategy, or the built-in one when it has none. It is core's ``CombatRun``, one for
+  each fight session, as a run's ambient combat is: every round is cast under an
+  ``Owner.COMBAT`` lease, and a fight none of our players in it can damage is fled by all of
+  them together, never by one alone.
 * **Auto-dialogue** advances every player's NPC dialogue as it opens, and declines any side
-  quest offered on the way -- ``node_helpers.advance_dialog_once``, which a run's own dialogue
-  pressing goes through too.
+  quest offered on the way. It is core's ``AutoDialogue``, which presses under an
+  ``Owner.HOTKEY`` lease and skips a player someone else holds until its next tick.
 * **Speed-authoring** (#85) arms keys 1-0 inside a game window: each adds its hotbar node
   after the selected one and starts recording it, so a dungeon is recorded without leaving
   the game. ``BotCanvas.speed_insert`` places the node; the toggle only says when the keys
   are live, which ``slot_keys_armed`` decides.
 
 **Going to a spot by hand** (:meth:`AuthoringTools.walk_to`, the param form's and the entity
-browser's go-to buttons) walks every player there, on the tools' own arbiter. XYZ sync and the
-client card's TP to Camera are gone: they wrote a position, and nothing but ``walking.hop``
-does (Stage 7 of #322).
+browser's go-to buttons) walks every player there, under ``Owner.MOVEMENT`` leases. XYZ sync
+and the client card's TP to Camera are gone: they wrote a position, and nothing but
+``walking.hop`` does (Stage 7 of #322).
+
+**Every press is leased** on the app's one arbiter, which the run's machine takes its own
+leases on too (Stage 2 of #301), so no two of these press on one client at once. TP to player
+holds each mover under ``Owner.HOTKEY`` while it clicks through the friends list, and lets go
+before the loading screens. Speed, Auto-dialogue and Auto-combat are core's helpers, named
+above; TP to player is BartleBot's own ``node_helpers.gather_at_player``, the port a run's
+Teleport to Friend makes.
 
 The *source* of TP to player is the game window that last had focus, falling back to
 Player 1. "Last", because clicking a button in BartleBot takes the focus away from the game.
@@ -50,11 +59,11 @@ from collections.abc import Callable
 from enum import StrEnum
 from types import SimpleNamespace
 
-from bartleby.runtime.actions.helpers import Member, SpeedBoost
-from bartleby.runtime.arbiter import Arbiter
-from bartleby.runtime.combat.fight import _run_combat
+from bartleby.runtime.actions.helpers import AutoDialogue, Member, SpeedBoost
+from bartleby.runtime.arbiter import Arbiter, LeaseLost, Owner
+from bartleby.runtime.combat.fight import CombatRun, FightEnd
 from bartleby.runtime.game import wizard_names
-from bartleby.runtime.timing import DIALOG_FAST_POLL_INTERVAL, POLL_INTERVAL
+from bartleby.runtime.timing import POLL_INTERVAL
 
 from bartlebot.bot.client_health_monitor import restriction_for
 from bartlebot.nodes import node_helpers, walking
@@ -143,7 +152,7 @@ class _ModuleLog:
 
 class _HandWalk:
     """What ``walking.walk_clients`` needs from a machine, for a walk by hand outside a run: the
-    tools' arbiter, the open bot's Avoid Mobs (or the app setting's with none open), and
+    app's arbiter, the open bot's Avoid Mobs (or the app setting's with none open), and
     ``log``, to this module's logger."""
 
     def __init__(self, arbiter: Arbiter, bot_config) -> None:
@@ -182,6 +191,7 @@ class AuthoringTools:
     it: clients hook and unhook, and the open bot is swapped whenever a file is opened.
     *on_change* is called whenever a toggle flips or an action starts or ends, so a surface
     can redraw; it is guarded, since a GUI exception must not kill a toggle's task.
+    *arbiter* is the app's one arbiter: every lease the tools take is taken on it.
     """
 
     def __init__(
@@ -189,6 +199,8 @@ class AuthoringTools:
         clients: Callable[[], list],
         bot_config: Callable[[], object | None],
         speed_multiplier: Callable[[], float],
+        *,
+        arbiter: Arbiter,
         on_change: Callable[[], None] | None = None,
     ) -> None:
         global _current
@@ -196,20 +208,17 @@ class AuthoringTools:
         self._bot_config = bot_config
         self._on_change = on_change
         self._run_active = False
-        # The leases a walk by hand takes; Speed's boost holds the same clients on it.
-        self._arbiter = Arbiter()
+        self._arbiter = arbiter
 
-        self._speed = SpeedBoost(
-            self._arbiter,
-            lambda: [Member(client, i + 1) for i, client in enumerate(self._clients())],
-            speed_multiplier,
-            on_change=self._changed,
-        )
+        self._speed = SpeedBoost(self._arbiter, self._members, speed_multiplier, on_change=self._changed)
+        self._dialogue = AutoDialogue(self._arbiter, self._members, on_change=self._changed)
 
         self._combat_task: asyncio.Task | None = None
+        # The fight session under way: its run, the players it was made for, and each
+        # fighting player's combat task in it, by window handle.
+        self._session: CombatRun | None = None
+        self._session_players: set[int] = set()
         self._fights: dict[int, asyncio.Task] = {}
-
-        self._dialogue_task: asyncio.Task | None = None
 
         self._action_task: asyncio.Task | None = None
 
@@ -230,7 +239,11 @@ class AuthoringTools:
 
     @property
     def dialogue_on(self) -> bool:
-        return self._dialogue_task is not None
+        return self._dialogue.on
+
+    def _members(self) -> list[Member]:
+        """Every hooked client, by its player number."""
+        return [Member(client, i + 1) for i, client in enumerate(self._clients())]
 
     @property
     def speed_authoring_on(self) -> bool:
@@ -318,9 +331,10 @@ class AuthoringTools:
 
     async def _combat_loop(self) -> None:
         while True:
+            self._end_session_if_over()
             clients = list(self._clients())
             for index, client in enumerate(clients):
-                if client.window_handle in self._fights:
+                if self._fighting(client):
                     continue
                 try:
                     if not await client.in_battle():
@@ -340,9 +354,49 @@ class AuthoringTools:
                     await self._cancel_fights()
                     self._changed()
                     return
-                dsl = self._dsl_for(index, len(clients))
-                self._fights[client.window_handle] = asyncio.create_task(self._fight(client, index, dsl))
+                await self._start_fight(clients, index)
             await asyncio.sleep(POLL_INTERVAL)
+
+    def _fighting(self, client) -> bool:
+        task = self._fights.get(client.window_handle)
+        return task is not None and not task.done()
+
+    async def _start_fight(self, clients: list, index: int) -> None:
+        """Start player *index*'s combat, in the fight session under way or in a new one.
+
+        A session spans every fight from the first player seen in battle until none of its
+        players is fighting, as a run's ambient session does, so the players in one fight
+        share one watch and flee it together. Its players are the ones hooked when it began;
+        a player hooked later is fought for from the next session.
+        """
+        client = clients[index]
+        if self._session is None:
+            self._session = CombatRun(
+                {c: i + 1 for i, c in enumerate(clients)},
+                _combat_log,
+                None,  # no time limit: the player is at the keyboard, as in a fight by hand
+                hold=lambda c: self._arbiter.acquire(c, Owner.COMBAT, detail="casting"),
+            )
+            self._session_players = {c.window_handle for c in clients}
+            await self._session.identify()
+        if client.window_handle not in self._session_players:
+            return
+        if self._session.start(client, self._dsl_for(index, len(clients))):
+            logger.info("Auto-combat: P%d is in a fight", index + 1)
+            self._fights[client.window_handle] = self._session.tasks[-1]  # the task start just made
+
+    def _end_session_if_over(self) -> None:
+        """Close the fight session once none of its players is fighting, and say how it ended."""
+        session = self._session
+        if session is None or session.busy:
+            return
+        self._session = None
+        self._fights.clear()
+        result = session.result()
+        for number, error in result.errors:
+            logger.error("Auto-combat: P%d's fight could not be handled", number, exc_info=error)
+        if result.end is FightEnd.FLED:
+            logger.info("Auto-combat: no player in the fight could damage the enemies, so all of them fled")
 
     def _dsl_for(self, index: int, count: int) -> str:
         """Player *index*'s DSL from the open bot's default Duel Strategy, resolved as a run would."""
@@ -351,20 +405,10 @@ class AuthoringTools:
         logger.debug("Auto-combat: P%d fights with %s", index + 1, source)
         return dsls[index]
 
-    async def _fight(self, client, index: int, dsl: str) -> None:
-        logger.info("Auto-combat: P%d is in a fight", index + 1)
-        try:
-            await _run_combat(client, dsl, number=index + 1)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Auto-combat: P%d's fight could not be handled", index + 1)
-        finally:
-            self._fights.pop(client.window_handle, None)
-
     async def _cancel_fights(self) -> None:
         fights = list(self._fights.values())
         self._fights.clear()
+        self._session = None
         for task in fights:
             await _cancel(task)
 
@@ -373,27 +417,10 @@ class AuthoringTools:
     # ------------------------------------------------------------------
 
     async def set_auto_dialogue(self, on: bool) -> None:
-        if on == self.dialogue_on:
+        """Switch Auto-dialogue; core's ``AutoDialogue`` logs each switch and says side quests are declined."""
+        if on and not self.dialogue_on and self._refuse_during_run("Auto-dialogue"):
             return
-        if on:
-            if self._refuse_during_run("Auto-dialogue"):
-                return
-            self._dialogue_task = asyncio.create_task(self._dialogue_loop())
-            logger.info("Auto-dialogue on: side quests are declined")
-        else:
-            task, self._dialogue_task = self._dialogue_task, None
-            await _cancel(task)
-            logger.info("Auto-dialogue off")
-        self._changed()
-
-    async def _dialogue_loop(self) -> None:
-        while True:
-            # An exception is a client mid-zone-change or unhooking; the next tick gets it.
-            results = await asyncio.gather(
-                *[node_helpers.advance_dialog_once(c) for c in list(self._clients())], return_exceptions=True
-            )
-            # Straight on to the next page while a conversation is going, as a run's watcher does.
-            await asyncio.sleep(DIALOG_FAST_POLL_INTERVAL if True in results else POLL_INTERVAL)
+        await self._dialogue.set(on)
 
     # ------------------------------------------------------------------
     # Going somewhere: TP to player, and a walk by hand
@@ -402,9 +429,9 @@ class AuthoringTools:
     async def walk_to(self, clients: list, goal, *, approach: bool = False) -> bool:
         """Walk every one of *clients* to *goal*, as a node's walk would, and say whether all arrived.
 
-        Refused while a bot runs, since the run's own arbiter holds its clients and two walks
-        would steer one wizard. A fight met on the way is not waited out: nothing preempts a
-        walk by hand, and Auto-combat, if it is on, takes it. *approach* is ``walk_clients``':
+        Refused while a bot runs, since the run's walks steer the same wizards. A fight met on
+        the way is not waited out: Auto-combat, if it is on, takes the player from the walk
+        at its first round, and the walk ends there. *approach* is ``walk_clients``':
         a goal inside an object the client lists is walked to its edge.
         """
         if self._refuse_during_run("Go to"):
@@ -450,8 +477,22 @@ class AuthoringTools:
         if not name:
             logger.warning("TP to player: P%d's wizard name has not been detected yet", index + 1)
             return
-        if await node_helpers.gather_at_player(_ModuleLog, clients, index, name):
+        try:
+            went = await node_helpers.gather_at_player(_ModuleLog, clients, index, name, hold=self._hold_movers)
+        except LeaseLost as lost:
+            # Auto-combat's round took a mover mid-click: that player is in a fight now.
+            logger.info("TP to player: stopped, a player was taken (%s)", lost)
+            return
+        if went:
             logger.info("TP to player: every player is with P%d", index + 1)
+
+    @contextlib.asynccontextmanager
+    async def _hold_movers(self, movers: list):
+        """``Owner.HOTKEY`` on every one of *movers*, taken in player order, for as long as TP clicks."""
+        async with contextlib.AsyncExitStack() as stack:
+            for client in movers:
+                await stack.enter_async_context(self._arbiter.acquire(client, Owner.HOTKEY, detail="TP to player"))
+            yield
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -488,6 +529,11 @@ class AuthoringTools:
         await self.set_auto_combat(False)
         await self.set_auto_dialogue(False)
         self.set_speed_authoring(False)
+
+
+def _combat_log(message: str, level: int = logging.INFO) -> None:
+    """Where a fight session's lines go: this module's logger, as there is no run to file them under."""
+    logger.log(level, "Auto-combat: %s", message)
 
 
 async def _cancel(task: asyncio.Task | None) -> None:

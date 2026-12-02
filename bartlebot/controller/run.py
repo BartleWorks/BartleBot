@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from bartleby.qt.app.logging_setup import add_gui_callback, remove_gui_callback, session_log_dir
 from bartleby.runtime import run_trace
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.clients import group_manager
 from bartleby.runtime.clients.window_kill import force_close_client
 from bartleby.runtime.game import wizard_names
@@ -69,6 +70,7 @@ class Run:
         authoring,
         flee_marks,
         *,
+        arbiter: Arbiter,
         on_run_starting: Callable[[], None],
         on_run_ended: Callable[[], None],
     ) -> None:
@@ -81,6 +83,8 @@ class Run:
         # Every bot's fights fled on a default, for as long as the app is open: the Combat
         # tab marks them (Stage 7 of epic #201). See _on_machine_fight_fled.
         self._flee_marks = flee_marks
+        # The app's one arbiter, which every machine takes its leases on (Stage 2 of #301).
+        self._arbiter = arbiter
         # The controller's own part at either end: the hotkeys off for the run, and back by focus after.
         self._on_run_starting = on_run_starting
         self._on_run_ended = on_run_ended
@@ -405,6 +409,7 @@ class Run:
             clients=self._client_manager.clients,
             config=self._documents.loaded_config.to_machine_config(node_specs=NODE_SPECS),
             node_registry=NODE_REGISTRY,
+            arbiter=self._arbiter,
             bot_config=self._documents.loaded_config,
             on_state_change=self._on_machine_state_change,
             on_transition=self._on_machine_transition,

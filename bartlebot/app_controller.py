@@ -11,6 +11,7 @@ from bartleby.qt.combat.deck_link import DeckClientLink
 from bartleby.qt.dialogs.first_run_dialog import FirstRunDialog, FirstRunPage
 from bartleby.qt.global_hotkeys import ID_BASE_SPEED_AUTHORING, GlobalHotkeys
 from bartleby.qt.logo import install_app_icon, refresh_taskbar_icon
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.clients.install_location import apply_install
 from bartleby.runtime.clients.wizwalker_cache import apply_cache_dir
 from bartleby.runtime.launcher.launch_profile import restore_game_prefs, restore_ui_size
@@ -29,6 +30,7 @@ from bartlebot.clients.authoring_tools import (
     source_index,
 )
 from bartlebot.clients.client_manager import ClientManager
+from bartlebot.clients.gone_clients import GoneClients
 from bartlebot.combat.flee_marks import FleeMarks
 from bartlebot.content.store_roots import DEV_ENV_VAR, dev_mode
 from bartlebot.content.subgraphs.subgraph_store import SubgraphLibrary
@@ -152,12 +154,19 @@ class AppController(QObject):
         self._decks = Decks(self._window, self._client_manager, self._documents)
         self._window.set_auto_select_driver(self._client_manager.drive_client_in)
 
+        # The app's one arbiter (Stage 2 of #301): every lease on a client, a run's and the
+        # authoring tools', is taken on it, so no two of them press on one client at once.
+        # A client that unhooks is forgotten on it (clients/gone_clients.py).
+        self._arbiter = Arbiter()
+        self._gone_clients = GoneClients(self._arbiter, run_active=lambda: self._run.is_running)
+
         # The authoring utilities (#81): Bar A's buttons, and the hotkeys that fire them
         # from inside a game window. See bartlebot.clients.authoring_tools and gui.global_hotkeys.
         self._authoring = AuthoringTools(
             clients=lambda: self._client_manager.clients,
             bot_config=lambda: self._documents.loaded_config,
             speed_multiplier=lambda: SettingsManager.instance().speed_multiplier,
+            arbiter=self._arbiter,
             on_change=self._refresh_authoring_bar,
         )
         self._hotkeys = GlobalHotkeys(self._on_authoring_hotkey)
@@ -181,8 +190,9 @@ class AppController(QObject):
             self._decks,
             self._authoring,
             self._flee_marks,
+            arbiter=self._arbiter,
             on_run_starting=self._disarm_hotkeys,
-            on_run_ended=lambda: self._on_game_focus_changed(self._window.game_view.focused_hwnd),
+            on_run_ended=self._on_run_ended,
         )
         self._wire()
         self._window.show()
@@ -819,7 +829,13 @@ class AppController(QObject):
         if mode == BotMode.RUN:
             self._window.set_start_enabled(self._documents.start_enabled())
 
+    def _on_run_ended(self) -> None:
+        self._on_game_focus_changed(self._window.game_view.focused_hwnd)
+        # The run has revoked its leases; the clients it lost can be forgotten now.
+        asyncio.ensure_future(self._gone_clients.run_ended())
+
     def _on_clients_changed(self, clients: list) -> None:
+        asyncio.ensure_future(self._gone_clients.clients_changed(clients))
         for client in clients:
             if client.window_handle not in self._walk_warmed:
                 # Its first walk then starts at once (nodes/walking.py, warm_lookups).

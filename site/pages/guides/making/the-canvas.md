@@ -89,7 +89,7 @@ While it records, the button reads **Stop**. Select it to stop early, and nothin
 | [Handle Combat](../../reference/combat-and-healing.md#handle-combat) | Stand near the enemy. Record takes the closest one's name. |
 
 !!! info "Speed-authoring"
-    With speed-authoring on, keys 1 to 0 in a game window add that favorites-bar slot's node and start recording it, so you can record a dungeon without leaving the game. **Settings › Authoring** turns it on, and sets the other keys that help while you record: teleporting every player to the one you're playing through the friends list, auto-combat and auto-dialogue.
+    With speed-authoring on, keys 1 to 0 in a game window add that favorites-bar slot's node and start recording it, so you can record a dungeon without leaving the game. **Settings › Authoring** turns it on, and sets the other keys that help while you record: teleporting every player to the one you're playing through the friends list, auto-combat and auto-dialogue. Auto-combat fights with the open bot's strategy, and, as a running bot does, flees a fight that no player in it can damage any more, with every player in it.
 
 ## Get past a closed gate { #closed-gates }
 

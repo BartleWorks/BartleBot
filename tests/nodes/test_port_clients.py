@@ -6,6 +6,7 @@ nothing at all (#14, #69).
 """
 
 import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock
 
@@ -173,3 +174,41 @@ async def test_gather_with_nobody_to_port_is_done():
     with patch_helper("teleport_via_friends_list", new=AsyncMock(side_effect=sim.teleport)) as tp:
         assert await nh.gather_at_player(FakeMachine(), [sim.target], 0, _NAME)
     tp.assert_not_awaited()
+
+
+async def test_gather_clicks_under_the_callers_hold_on_the_movers_and_lets_go_before_the_loading_screens(
+    fast, monkeypatch
+):
+    """The hold covers the friends-list clicks and the sign each port began, never the wait after (Stage 2 of #301)."""
+    sim = _sim()
+    movers = [sim.player("Src", _FAR), sim.player("Src", _FAR)]
+    clients = [sim.target, *movers]
+    events: list = []
+
+    async def teleport(client, *args, **kwargs):
+        events.append("click")
+        return await sim.teleport(client, *args, **kwargs)
+
+    real_none_loading = nh.none_loading
+
+    async def none_loading(players):
+        events.append("loading?")
+        return await real_none_loading(players)
+
+    held_for: list = []
+
+    @contextlib.asynccontextmanager
+    async def hold(players):
+        held_for.append(list(players))
+        events.append("take")
+        yield
+        events.append("let go")
+
+    monkeypatch.setattr(nh, "none_loading", none_loading)
+    with patch_helper("teleport_via_friends_list", new=AsyncMock(side_effect=teleport)):
+        assert await nh.gather_at_player(FakeMachine(), clients, 0, _NAME, poll_interval=0.001, hold=hold)
+
+    assert held_for == [movers], "the movers only: nothing here clicks on the target"
+    taken, let_go = events.index("take"), events.index("let go")
+    assert all(taken < i < let_go for i, e in enumerate(events) if e == "click")
+    assert "loading?" in events[let_go:], "the loading screens are waited out after letting go"
