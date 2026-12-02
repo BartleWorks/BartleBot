@@ -390,6 +390,8 @@ async def test_a_sequential_press_the_game_dropped_is_pressed_again():
     with ExitStack() as stack:
         for p in _sequential_patches():
             stack.enter_context(p)
+        # A ceiling, never compressed: three presses inside 0.05 s missed it under a parallel run.
+        stack.enter_context(patch.object(itz, "TRIGGER_TIMEOUT", 5.0))
         result = await itz.run(FakeMachine(), [client], {**_PARAMS, "sequential": True})
 
     assert result == "SUCCESS"
