@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bartleby.runtime.arbiter import Arbiter
+
 from bartlebot.bot.schema import VariableModel
 from bartlebot.bot.variable_watch import LiveVariables
 
@@ -84,7 +86,9 @@ def test_a_name_declared_twice_starts_where_the_machine_starts_it():
 
     decls = [VariableModel(name="x", type="int", initial=2), VariableModel(name="x", type="bool")]
     config = {"initial": "a", "states": [{"id": "a", "node_type": "branch"}], "transitions": []}
-    machine = BotMachine(clients=[], config={**config, "variables": [d.model_dump() for d in decls]}, node_registry={})
+    machine = BotMachine(
+        arbiter=Arbiter(), clients=[], config={**config, "variables": [d.model_dump() for d in decls]}, node_registry={}
+    )
     live = LiveVariables()
     live.reset(decls)
     assert live.values == dict(machine.variables)

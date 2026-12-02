@@ -10,6 +10,7 @@ Nodes are async mocks; no Wizard101 client is involved.
 import asyncio
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 from wizwalker.errors import ClientClosedError
 
 from bartlebot.bot.client_health_monitor import ClientHealthMonitor
@@ -29,7 +30,9 @@ async def quick_node(*_args):
 
 
 def make_machine(node_fn):
-    return BotMachine(clients=[], config=CONFIG, node_registry={"mock": node_fn}, stop_grace_period=0.1)
+    return BotMachine(
+        arbiter=Arbiter(), clients=[], config=CONFIG, node_registry={"mock": node_fn}, stop_grace_period=0.1
+    )
 
 
 async def _run_briefly(machine) -> asyncio.Task:
@@ -158,7 +161,13 @@ class TestSuspendHealthChecks:
     async def test_resuming_leaves_a_client_a_watcher_recovered_meanwhile_flagged(self, monkeypatch):
         """The flag is what stops a second watcher recovering a client recovery is already relaunching."""
         client = FakeClient()
-        machine = BotMachine(clients=[client], config=CONFIG, node_registry={"mock": quick_node}, stop_grace_period=0.1)
+        machine = BotMachine(
+            arbiter=Arbiter(),
+            clients=[client],
+            config=CONFIG,
+            node_registry={"mock": quick_node},
+            stop_grace_period=0.1,
+        )
         task = await _run_briefly(machine)
         await asyncio.sleep(0.02)
         monkeypatch.setattr(ClientHealthMonitor, "_force_kill_process", staticmethod(lambda _pid: None))
@@ -180,6 +189,7 @@ class TestAbandonClient:
     def _machine(node_fn, clients, **kwargs):
         stopped: list[str] = []
         machine = BotMachine(
+            arbiter=Arbiter(),
             clients=clients,
             config=CONFIG,
             node_registry={"mock": node_fn},
@@ -270,7 +280,11 @@ class TestAbandonClient:
 
         config = {**CONFIG, "states": [{**CONFIG["states"][0], "max_consecutive_retries": 1}]}
         machine = BotMachine(
-            clients=[client], config=config, node_registry={"mock": abandoning_node}, stop_grace_period=0.1
+            arbiter=Arbiter(),
+            clients=[client],
+            config=config,
+            node_registry={"mock": abandoning_node},
+            stop_grace_period=0.1,
         )
         task = await _run_briefly(machine)
         monkeypatch.setattr(ClientHealthMonitor, "recover", lambda self, c, r: None)

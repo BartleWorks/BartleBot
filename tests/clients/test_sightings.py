@@ -7,6 +7,7 @@ BotMachine owns the record, and ClientHealthMonitor's loading watcher is what cl
 import asyncio
 from unittest.mock import AsyncMock, patch
 
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.clients.sightings import (
     SIGHT_RANGE,
     Sight,
@@ -131,7 +132,7 @@ def _machine(clients) -> BotMachine:
         "states": [{"id": "s", "node_type": "mock", "params": {}}],
         "transitions": [{"trigger": "advance", "source": "s", "dest": "s"}],
     }
-    return BotMachine(clients=clients, config=config, node_registry={"mock": AsyncMock()})
+    return BotMachine(arbiter=Arbiter(), clients=clients, config=config, node_registry={"mock": AsyncMock()})
 
 
 async def test_a_machine_outside_a_run_keeps_only_the_latest_check():

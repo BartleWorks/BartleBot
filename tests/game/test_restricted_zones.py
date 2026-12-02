@@ -14,6 +14,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 
 import bartlebot.bot.client_health_monitor as health_module
 from bartlebot.bot.client_health_monitor import ClientHealthMonitor
@@ -456,6 +457,7 @@ def _farming_machine(on_restricted_zone) -> BotMachine:
     client = FakeClient()
     client.zone_name.return_value = _ARENA
     return BotMachine(
+        arbiter=Arbiter(),
         clients=[client],
         config=_FARM_CONFIG,
         node_registry={"farm": _farm_until_stopped},

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 
 from bartlebot import settings_manager as sm_mod
 from bartlebot.bot.machine import BotMachine
@@ -61,6 +62,7 @@ def _config(**overrides) -> BotConfig:
 
 def _machine(config: BotConfig) -> BotMachine:
     return BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=config.to_machine_config(),
         node_registry={"interact": AsyncMock(return_value="SUCCESS")},

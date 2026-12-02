@@ -10,6 +10,7 @@ import asyncio
 import logging
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 
 from bartlebot.bot import variables
 from bartlebot.bot.machine import BotMachine, VariableWriteRefused
@@ -80,6 +81,7 @@ def _machine(bot: BotConfig, work=None, **kwargs) -> BotMachine:
     registry["work"] = work or _Recorder()
     registry["done"] = _stop_node
     return BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=bot.to_machine_config(node_specs=NODE_SPECS),
         node_registry=registry,

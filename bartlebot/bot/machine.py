@@ -100,6 +100,8 @@ class BotMachine:
         clients: list,
         config: dict,
         node_registry: dict,
+        *,
+        arbiter: Arbiter,
         bot_config: "BotConfig | None" = None,
         on_state_change: Callable[[str], None] | None = None,
         on_transition: Callable[[str, str, str, str], None] | None = None,
@@ -142,8 +144,9 @@ class BotMachine:
         self._running: bool = False
         self._stop_flag = asyncio.Event()
         # Who holds each client's input: every walk takes a movement lease on it
-        # (nodes/walking.py). One per run; nothing else in BartleBot holds one yet (#301).
-        self.arbiter = Arbiter()
+        # (nodes/walking.py). The app's one arbiter, which the authoring tools share, handed
+        # in by the run rather than made here (Stage 2 of #301).
+        self.arbiter = arbiter
         self._stop_grace_period = stop_grace_period
         self._current_node_task: asyncio.Task | None = None
         # run()'s own task while it runs. With the node's, the only task that may write a
@@ -1010,6 +1013,9 @@ class BotMachine:
                     await t
                 except asyncio.CancelledError:
                     pass
+            # Every lease the run took ends with it, and every key it held is let go, even one
+            # held by a task nothing above cancelled. Never awaits a lease: revoking takes none.
+            await self.arbiter.revoke_all()
 
     def _client_lost(self, hwnd: int) -> None:
         """The health monitor's word that *hwnd* has been handed to crash recovery. Passed on to the callback."""

@@ -1,4 +1,7 @@
-"""The authoring utilities (#81): speed, auto-combat, auto-dialogue, TP to player and a walk by hand."""
+"""The authoring utilities (#81): speed, auto-combat, auto-dialogue, TP to player and a walk by hand.
+
+Every press they make is leased on the app's one arbiter (Stage 2 of #301).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from bartleby.runtime.actions import helpers
+from bartleby.runtime.arbiter import Arbiter, Owner
+from bartleby.runtime.combat import fight as core_fight
 
 from bartlebot.clients import authoring_tools
 from bartlebot.clients.authoring_tools import (
@@ -24,8 +29,9 @@ from tests.conftest import FakeClient
 @pytest.fixture(autouse=True)
 def fast(monkeypatch):
     monkeypatch.setattr(helpers, "SPEED_REAPPLY_INTERVAL", 0.001)
+    monkeypatch.setattr(helpers, "POLL_INTERVAL", 0.001)
+    monkeypatch.setattr(helpers, "DIALOG_FAST_POLL_INTERVAL", 0.001)
     monkeypatch.setattr(authoring_tools, "POLL_INTERVAL", 0.001)
-    monkeypatch.setattr(authoring_tools, "DIALOG_FAST_POLL_INTERVAL", 0.001)
 
 
 def _speed_field(client: FakeClient, value: int) -> None:
@@ -37,10 +43,20 @@ def _speed_field(client: FakeClient, value: int) -> None:
     client.client_object.maybe_read_type_name = AsyncMock(return_value="WizClientObject")
 
 
-def _tools(clients: list, *, multiplier: float = 5.0, config=None, on_change=None) -> AuthoringTools:
+def _tools(clients: list, *, multiplier: float = 5.0, config=None, on_change=None, arbiter=None) -> AuthoringTools:
     return AuthoringTools(
-        clients=lambda: clients, bot_config=lambda: config, speed_multiplier=lambda: multiplier, on_change=on_change
+        clients=lambda: clients,
+        bot_config=lambda: config,
+        speed_multiplier=lambda: multiplier,
+        arbiter=arbiter if arbiter is not None else Arbiter(),
+        on_change=on_change,
     )
+
+
+def _dialogue(monkeypatch, advance) -> None:
+    """Every player's dialogue open, and *advance* pressing it on, through core's helper."""
+    monkeypatch.setattr(helpers, "_dialogue_open", AsyncMock(return_value=True))
+    monkeypatch.setattr(helpers.node_helpers, "advance_dialog_once", advance)
 
 
 async def _until(predicate, ticks: int = 500) -> None:
@@ -172,7 +188,7 @@ def test_switched_on_speed_is_one_of_the_actions_and_keeps_its_hotkey():
 @pytest.mark.usefixtures("speed_enabled")
 async def test_a_run_switches_the_toggles_off_and_refuses_them_until_it_ends(monkeypatch):
     monkeypatch.setattr(authoring_tools, "restriction_for", AsyncMock(return_value=None))
-    monkeypatch.setattr(authoring_tools.node_helpers, "advance_dialog_once", AsyncMock(return_value=False))
+    _dialogue(monkeypatch, AsyncMock(return_value=False))
     client = FakeClient()
     _speed_field(client, 0)
     tools = _tools([client])
@@ -204,11 +220,12 @@ async def test_auto_dialogue_advances_every_players_dialogue_until_switched_off(
     """Each player goes through the shared helper, which is what declines a side quest."""
     advanced: list[int] = []
 
-    async def advance(client):
+    async def advance(client, *, decline):
+        assert decline is True
         advanced.append(client.window_handle)
         return False
 
-    monkeypatch.setattr(authoring_tools.node_helpers, "advance_dialog_once", advance)
+    _dialogue(monkeypatch, advance)
     clients = [FakeClient(), FakeClient()]
     changes: list[bool] = []
     tools = _tools(clients, on_change=lambda: changes.append(tools.dialogue_on))
@@ -228,13 +245,13 @@ async def test_auto_dialogue_survives_a_client_that_cannot_be_read(monkeypatch):
     broken = FakeClient()
     advanced: list[int] = []
 
-    async def advance(client):
+    async def advance(client, *, decline):
         if client is broken:
             raise RuntimeError("mid zone change")
         advanced.append(client.window_handle)
         return False
 
-    monkeypatch.setattr(authoring_tools.node_helpers, "advance_dialog_once", advance)
+    _dialogue(monkeypatch, advance)
     tools = _tools([broken, good])
     await tools.set_auto_dialogue(True)
     await _until(lambda: len(advanced) >= 3)
@@ -243,9 +260,66 @@ async def test_auto_dialogue_survives_a_client_that_cannot_be_read(monkeypatch):
     assert not tools.dialogue_on
 
 
+async def test_auto_dialogue_presses_under_a_hotkey_lease_on_the_apps_arbiter(monkeypatch):
+    client = FakeClient()
+    arbiter = Arbiter()
+    holders = []
+
+    async def advance(client, *, decline):
+        holders.append(arbiter.holder(client))
+        return False
+
+    _dialogue(monkeypatch, advance)
+    tools = _tools([client], arbiter=arbiter)
+    await tools.set_auto_dialogue(True)
+    await _until(lambda: holders)
+    await tools.set_auto_dialogue(False)
+
+    assert holders[0].owner is Owner.HOTKEY and holders[0].detail == "dialogue"
+
+
+async def test_auto_dialogue_skips_a_client_another_owner_holds_and_presses_it_on_a_later_tick(monkeypatch):
+    held, free = FakeClient(), FakeClient()
+    arbiter = Arbiter()
+    advanced: list = []
+
+    async def advance(client, *, decline):
+        advanced.append(client)
+        return False
+
+    _dialogue(monkeypatch, advance)
+    taken, let_go = asyncio.Event(), asyncio.Event()
+
+    async def fighting():
+        async with arbiter.acquire(held, Owner.COMBAT, detail="casting"):
+            taken.set()
+            await let_go.wait()
+
+    holder = asyncio.ensure_future(fighting())
+    await taken.wait()
+    tools = _tools([held, free], arbiter=arbiter)
+    await tools.set_auto_dialogue(True)
+    await _until(lambda: advanced.count(free) >= 3)
+    assert held not in advanced
+
+    let_go.set()
+    await holder
+    await _until(lambda: held in advanced)
+    await tools.set_auto_dialogue(False)
+
+
 # ---------------------------------------------------------------------------
 # Auto-combat
 # ---------------------------------------------------------------------------
+
+
+def _combat(monkeypatch, fight, dsls=("dsl",)):
+    """Auto-combat's fights made by *fight*, standing in for core's per-player combat, with no PvP."""
+    monkeypatch.setattr(core_fight, "_run_combat", fight)
+    monkeypatch.setattr(authoring_tools, "restriction_for", AsyncMock(return_value=None))
+    resolve = MagicMock(return_value=(list(dsls), [], [], "test", None))
+    monkeypatch.setattr(authoring_tools, "resolve_combat", resolve)
+    return resolve
 
 
 async def test_auto_combat_fights_with_each_players_resolved_strategy_once_per_battle(monkeypatch):
@@ -253,35 +327,113 @@ async def test_auto_combat_fights_with_each_players_resolved_strategy_once_per_b
     clients[1].in_battle = AsyncMock(return_value=True)
     fight_started = asyncio.Event()
     finish = asyncio.Event()
+    started = []
 
-    async def fight(client, dsl, number=None):
+    async def fight(client, dsl, watch=None, *, number=None):
+        started.append((client, dsl, number))
         fight_started.set()
         await finish.wait()
 
-    run_combat = AsyncMock(side_effect=fight)
-    monkeypatch.setattr(authoring_tools, "_run_combat", run_combat)
-    monkeypatch.setattr(authoring_tools, "restriction_for", AsyncMock(return_value=None))
+    resolve = _combat(monkeypatch, fight, ["p1 dsl", "p2 dsl"])
     config = object()
-    resolve = MagicMock(return_value=(["p1 dsl", "p2 dsl"], [], [], "test", None))
-    monkeypatch.setattr(authoring_tools, "resolve_combat", resolve)
     tools = _tools(clients, config=config)
 
     await tools.set_auto_combat(True)
     await asyncio.wait_for(fight_started.wait(), 1)
     await asyncio.sleep(0.01)  # several polls while the fight is still going
 
-    run_combat.assert_awaited_once_with(clients[1], "p2 dsl", number=2)
+    assert started == [(clients[1], "p2 dsl", 2)]
     stand_in, use_default, count = resolve.call_args.args
     assert stand_in.bot_config is config and use_default is True and count == 2
     finish.set()
     await tools.set_auto_combat(False)
 
 
+async def test_auto_combat_casts_each_round_inside_a_combat_lease_on_the_apps_arbiter(monkeypatch):
+    """The watch's hold is what a round's casts and a flee are made under (core's ``FightWatch.hold_for``)."""
+    client = FakeClient()
+    client.in_battle = AsyncMock(return_value=True)
+    arbiter = Arbiter()
+    holders = []
+
+    async def fight(client, dsl, watch=None, *, number=None):
+        async with watch.hold_for(client):
+            holders.append(arbiter.holder(client))
+        await asyncio.sleep(10)
+
+    _combat(monkeypatch, fight)
+    tools = _tools([client], arbiter=arbiter)
+
+    await tools.set_auto_combat(True)
+    await _until(lambda: holders)
+    await tools.set_auto_combat(False)
+
+    assert holders[0].owner is Owner.COMBAT and holders[0].detail == "casting"
+    assert arbiter.holder(client) is None
+
+
+async def test_the_players_of_one_fight_session_share_one_watch_so_they_flee_together(monkeypatch):
+    """Never one player fleeing alone: the session's one watch decides for every player in a fight."""
+    clients = [FakeClient(), FakeClient()]
+    for c in clients:
+        c.in_battle = AsyncMock(return_value=True)
+    watches = []
+
+    async def fight(client, dsl, watch=None, *, number=None):
+        watches.append(watch)
+        await asyncio.sleep(10)
+
+    _combat(monkeypatch, fight, ["p1", "p2"])
+    tools = _tools(clients)
+
+    await tools.set_auto_combat(True)
+    await _until(lambda: len(watches) == 2)
+    await tools.set_auto_combat(False)
+
+    assert watches[0] is watches[1]
+
+
+async def test_a_fight_session_ends_once_nobody_is_fighting_and_the_next_fight_gets_a_new_one(monkeypatch):
+    client = FakeClient()
+    battles = iter([True, False, True])
+    client.in_battle = AsyncMock(side_effect=lambda: next(battles, False))
+    watches = []
+
+    async def fight(client, dsl, watch=None, *, number=None):
+        watches.append(watch)
+
+    _combat(monkeypatch, fight)
+    tools = _tools([client])
+
+    await tools.set_auto_combat(True)
+    await _until(lambda: len(watches) == 2)
+    await tools.set_auto_combat(False)
+
+    assert watches[0] is not watches[1]
+
+
+async def test_a_fled_fight_session_is_logged(monkeypatch, caplog):
+    client = FakeClient()
+    battles = iter([True])
+    client.in_battle = AsyncMock(side_effect=lambda: next(battles, False))
+
+    async def fight(client, dsl, watch=None, *, number=None):
+        watch.note_fled(client)
+
+    _combat(monkeypatch, fight)
+    tools = _tools([client])
+
+    with caplog.at_level("INFO", logger=authoring_tools.__name__):
+        await tools.set_auto_combat(True)
+        await _until(lambda: "all of them fled" in caplog.text)
+        await tools.set_auto_combat(False)
+
+
 async def test_auto_combat_refuses_pvp_and_switches_itself_off(monkeypatch):
     client = FakeClient()
     client.in_battle = AsyncMock(return_value=True)
-    run_combat = AsyncMock()
-    monkeypatch.setattr(authoring_tools, "_run_combat", run_combat)
+    fight = AsyncMock()
+    _combat(monkeypatch, fight)
     hit = MagicMock(spec=Restriction)
     hit.describe.return_value = "a PvP duel"
     monkeypatch.setattr(authoring_tools, "restriction_for", AsyncMock(return_value=hit))
@@ -291,7 +443,7 @@ async def test_auto_combat_refuses_pvp_and_switches_itself_off(monkeypatch):
     await tools.set_auto_combat(True)
     await _until(lambda: not tools.combat_on)
 
-    run_combat.assert_not_awaited()
+    fight.assert_not_awaited()
     assert changes[-1] is False
 
 
@@ -300,22 +452,42 @@ async def test_switching_auto_combat_off_stops_a_fight_in_progress(monkeypatch):
     client.in_battle = AsyncMock(return_value=True)
     cancelled = asyncio.Event()
 
-    async def fight(client, dsl, number=None):
+    async def fight(client, dsl, watch=None, *, number=None):
         try:
             await asyncio.sleep(10)
         except asyncio.CancelledError:
             cancelled.set()
             raise
 
-    monkeypatch.setattr(authoring_tools, "_run_combat", fight)
-    monkeypatch.setattr(authoring_tools, "restriction_for", AsyncMock(return_value=None))
-    monkeypatch.setattr(authoring_tools, "resolve_combat", MagicMock(return_value=(["dsl"], [], [], "test", None)))
+    _combat(monkeypatch, fight)
     tools = _tools([client])
 
     await tools.set_auto_combat(True)
     await _until(lambda: client.window_handle in tools._fights)
     await tools.set_auto_combat(False)
     assert cancelled.is_set()
+
+
+async def test_a_released_client_has_its_fight_stopped(monkeypatch):
+    client = FakeClient()
+    client.in_battle = AsyncMock(return_value=True)
+    cancelled = asyncio.Event()
+
+    async def fight(client, dsl, watch=None, *, number=None):
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    _combat(monkeypatch, fight)
+    tools = _tools([client])
+
+    await tools.set_auto_combat(True)
+    await _until(lambda: client.window_handle in tools._fights)
+    await tools.release(client)
+    assert cancelled.is_set()
+    await tools.set_auto_combat(False)
 
 
 # ---------------------------------------------------------------------------
@@ -459,3 +631,61 @@ async def test_a_failing_on_change_does_not_stop_a_toggle():
     await _until(lambda: client.speed_state["value"] == 100)
     await tools.set_speed(False)
     assert client.speed_state["value"] == 0
+
+
+async def test_tp_clicks_with_every_mover_held_under_a_hotkey_lease_on_the_apps_arbiter(monkeypatch):
+    clients = [FakeClient(), FakeClient(), FakeClient()]
+    monkeypatch.setattr(authoring_tools.wizard_names, "cached_name", lambda c: "Someone")
+    arbiter = Arbiter()
+    holders = []
+
+    async def gather(_log, clients, index, _name, *, hold):
+        movers = [c for i, c in enumerate(clients) if i != index]
+        async with hold(movers):
+            holders.extend(arbiter.holder(c) for c in clients)
+        return True
+
+    monkeypatch.setattr(authoring_tools.node_helpers, "gather_at_player", gather)
+
+    await _tools(clients, arbiter=arbiter).tp_to_player(clients[1].window_handle)
+
+    source, movers = holders[1], [holders[0], holders[2]]
+    assert source is None
+    assert all(h.owner is Owner.HOTKEY and h.detail == "TP to player" for h in movers)
+    assert all(arbiter.holder(c) is None for c in clients)
+
+
+async def test_tp_taken_by_a_fight_mid_click_stops_and_says_so(monkeypatch, caplog):
+    from bartleby.runtime.arbiter import Preempted  # noqa: PLC0415
+
+    clients = [FakeClient(), FakeClient()]
+    monkeypatch.setattr(authoring_tools.wizard_names, "cached_name", lambda c: "Someone")
+    monkeypatch.setattr(
+        authoring_tools.node_helpers, "gather_at_player", AsyncMock(side_effect=Preempted(Owner.COMBAT))
+    )
+    tools = _tools(clients)
+
+    with caplog.at_level("INFO", logger=authoring_tools.__name__):
+        await tools.tp_to_player(None)
+
+    assert "TP to player: stopped, a player was taken (preempted by COMBAT)" in caplog.text
+    assert "failed" not in caplog.text
+    assert not tools.busy
+
+
+async def test_a_walk_by_hand_leases_on_the_apps_arbiter(monkeypatch):
+    from bartlebot.nodes import walking  # noqa: PLC0415
+
+    arbiters = []
+
+    async def walk(machine, client, number, goal, avoid, *args, **kwargs):
+        arbiters.append(machine.arbiter)
+        return walking.Walked(walking._not_walked(walking.WalkEnd.ARRIVED, "Z", (0, 0, 0), goal, ""))
+
+    monkeypatch.setattr(walking, "walk_one", walk)
+    arbiter = Arbiter()
+    client = FakeClient()
+
+    await _tools([client], arbiter=arbiter).walk_to([client], (1.0, 2.0, 3.0))
+
+    assert arbiters == [arbiter]

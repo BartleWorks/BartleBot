@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.combat import fight as core_fight
 from bartleby.runtime.combat import hold as core_hold
 from bartleby.runtime.combat import late_join
@@ -199,7 +200,7 @@ async def test_a_duel_with_no_late_step_joins_holds_and_fights_as_before(fight):
     fight.duels = {helper: duel, fighter: duel}
     walked_in = []
     _walks([helper, fighter], fight.duels, walked_in)
-    machine = BotMachine(clients=[helper, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[helper, fighter], config=_config(), node_registry={})
 
     watcher = _watching(machine)
     await _until(lambda: helper.in_battle.return_value is True)
@@ -226,7 +227,7 @@ async def test_a_round_1_helper_waits_short_of_the_fight_and_walks_in_during_rou
     fight.duels = {helper: duel, fighter: duel}
     walked_in, arrives = [], asyncio.Event()
     _walks([helper, fighter], fight.duels, walked_in, gates={1: arrives})
-    machine = BotMachine(clients=[helper, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[helper, fighter], config=_config(), node_registry={})
 
     watcher = _watching(machine)
     # The first-cast hold leaves the late helper out: the fighter's combat starts while it waits.
@@ -305,7 +306,7 @@ async def test_a_fighter_whose_step_is_late_keeps_fighting_and_the_fight_is_not_
     fight.duels = {helper: duel, fighter: duel}
     walked_in = []
     _walks([helper, fighter], fight.duels, walked_in)
-    machine = BotMachine(clients=[helper, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[helper, fighter], config=_config(), node_registry={})
 
     watcher = _watching(machine)
     await _until(lambda: _casts(fight, 2, 1) and _casts(fight, 1, 1))
@@ -335,7 +336,7 @@ async def test_a_fight_over_before_the_helpers_round_leaves_it_out_and_it_goes_h
     fight.duels = {helper: duel, fighter: duel}
     walked_in = []
     _walks([helper, fighter], fight.duels, walked_in)
-    machine = BotMachine(clients=[helper, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[helper, fighter], config=_config(), node_registry={})
 
     watcher = _watching(machine)
     await _until(lambda: moves(helper) == [_HOLD])
@@ -364,7 +365,7 @@ async def test_a_late_step_player_that_isnt_helping_is_never_waited_for(fight):
     fight.steps = [EntryStep(players=[2]), EntryStep(players=[1], round=2)]
     duel = _Duel([fighter], phase=DuelPhase.planning)
     fight.duels = {fighter: duel}
-    machine = BotMachine(clients=[elsewhere, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[elsewhere, fighter], config=_config(), node_registry={})
 
     watcher = _watching(machine)
     await _until(lambda: _casts(fight, 2, 1))
@@ -383,7 +384,7 @@ async def test_a_session_that_moves_nobody_waits_for_nobody(fight):
     fight.steps = [EntryStep(players=[2]), EntryStep(players=[1], round=2)]
     duel = _Duel([late, fighter], phase=DuelPhase.planning)
     fight.duels = {late: duel, fighter: duel}
-    machine = BotMachine(clients=[late, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[late, fighter], config=_config(), node_registry={})
     session = AmbientSession(machine, [late, fighter], [fighter], may_move=False)
 
     running = asyncio.create_task(session.run())
@@ -439,7 +440,7 @@ async def test_a_late_porter_waits_where_it_stands_and_ports_in_during_its_round
     fight.duels = {fighter: duel, team: duel, late: duel}
     walked_in = []
     _walks([fighter, team, late], fight.duels, walked_in)
-    machine = BotMachine(clients=[fighter, team, late], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter, team, late], config=_config(), node_registry={})
     machine.port_map = MagicMock()
     ported = []
 
@@ -483,7 +484,7 @@ async def test_a_flee_called_for_calls_off_a_late_helpers_join(fight):
     walked_in = []
     _walks([helper, fighter], fight.duels, walked_in)
     fight.on_cast = lambda number, round_num, watch: watch.flee_all("The fight ran past its time limit")
-    machine = BotMachine(clients=[helper, fighter], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[helper, fighter], config=_config(), node_registry={})
 
     watcher = _watching(machine)
     await _until(lambda: moves(helper) == [_HOLD])
@@ -509,7 +510,7 @@ async def test_a_late_helper_holds_only_the_fight_it_joins(fight):
     fight.duels = {fighter_a: duel_a, fighter_b: duel_b, helper: duel_a}
     walked_in, arrives = [], asyncio.Event()
     _walks([fighter_a, fighter_b, helper], fight.duels, walked_in, gates={3: arrives})
-    machine = BotMachine(clients=[fighter_a, fighter_b, helper], config=_config(), node_registry={})
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter_a, fighter_b, helper], config=_config(), node_registry={})
 
     watcher = _watching(machine)
     await _until(lambda: _casts(fight, 1, 1))

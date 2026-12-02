@@ -26,6 +26,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 from wizwalker.errors import ClientClosedError, ExceptionalTimeout, MemoryReadError
 
 import bartlebot.nodes.zone_entry.enter_zone as gtz
@@ -176,14 +177,14 @@ async def test_to_machine_config_compound_flag_conditions_registered():
 async def test_botmachine_constructs_from_real_bot_config():
     """BotMachine can be built from a real bot JSON file without errors.
 
-    Exercises the full path: BotConfig.load() → to_machine_config() → BotMachine()
+    Exercises the full path: BotConfig.load() → to_machine_config() → BotMachine(arbiter=Arbiter(), )
     and verifies that the machine starts at the correct initial state.
     """
     src = _BOTS_DIR / "04_mooshu" / "crimson-fields.json"
     config = BotConfig.load(src)
     mc = config.to_machine_config()
 
-    machine = BotMachine(clients=[], config=mc, node_registry=NODE_REGISTRY, bot_config=config)
+    machine = BotMachine(arbiter=Arbiter(), clients=[], config=mc, node_registry=NODE_REGISTRY, bot_config=config)
 
     assert machine.state == config.initial
 
@@ -203,6 +204,7 @@ async def test_a_bot_wide_option_is_visible_via_get_option():
     )
     mc = config.to_machine_config()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=mc,
         node_registry={"mock": AsyncMock(return_value="SUCCESS")},
@@ -266,6 +268,7 @@ def _make_machine_for_flag_test(options: list[BotOptionModel], flags: list[FlagC
     transitions_seen: list[tuple] = []
     mc = config.to_machine_config()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=mc,
         node_registry={"mock": _mock_node},
@@ -372,6 +375,7 @@ async def _run_grouped_flag_bot(values: dict[str, bool], groups: list[FlagGroup]
     )
     seen: list[tuple] = []
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=config.to_machine_config(),
         node_registry={"mock": _mock_node},
@@ -459,6 +463,7 @@ async def test_enter_zone_success_advances_state():
     )
     mc = config.to_machine_config()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[client],
         config=mc,
         node_registry=NODE_REGISTRY,
@@ -501,6 +506,7 @@ async def test_enter_zone_failure_self_loops():
     )
     mc = config.to_machine_config()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[client],
         config=mc,
         node_registry=NODE_REGISTRY,
@@ -556,6 +562,7 @@ async def test_stop_during_node_execution_cooperative():
     )
     mc = config.to_machine_config()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=mc,
         node_registry={"coop": cooperative_node},
@@ -605,6 +612,7 @@ async def test_stop_forces_cancellation_after_grace_period():
     )
     mc = config.to_machine_config()
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=mc,
         node_registry={"blocker": blocking_node},
@@ -633,7 +641,7 @@ async def test_stop_while_machine_is_paused_with_real_config():
     src = _BOTS_DIR / "04_mooshu" / "crimson-fields.json"
     config = BotConfig.load(src)
     mc = config.to_machine_config()
-    machine = BotMachine(clients=[], config=mc, node_registry=NODE_REGISTRY, bot_config=config)
+    machine = BotMachine(arbiter=Arbiter(), clients=[], config=mc, node_registry=NODE_REGISTRY, bot_config=config)
 
     machine.pause()
     task = asyncio.create_task(machine.run())
@@ -677,6 +685,7 @@ def _dead_client_machine(error, client, transitions_seen: list, before_raise=Non
         ],
     )
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[client],
         config=config.to_machine_config(),
         node_registry={"error_node": error_node},

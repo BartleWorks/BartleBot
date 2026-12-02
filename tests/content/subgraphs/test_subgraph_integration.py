@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter
 
 from bartlebot.bot.schema import BotConfig, RegionModel, StateModel, SubgraphSource
 from bartlebot.content.subgraphs.subgraph_store import SubgraphLibrary
@@ -57,6 +58,7 @@ class ControllerHarness:
             MagicMock(),
             MagicMock(),
             MagicMock(),
+            arbiter=Arbiter(),
             on_run_starting=lambda: None,
             on_run_ended=lambda: None,
         )

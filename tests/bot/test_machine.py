@@ -13,10 +13,12 @@ import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from bartleby.runtime.arbiter import Arbiter, LeaseLost, Owner
 
 import bartlebot.bot.client_health_monitor as health_module
 from bartlebot.bot.client_health_monitor import ClientHealthMonitor
 from bartlebot.bot.machine import BotMachine, PauseHold
+from tests.conftest import FakeClient
 
 # ---------------------------------------------------------------------------
 # Shared config and helpers
@@ -42,6 +44,7 @@ TWO_STATE_CONFIG = {
 def make_machine(node_fn, on_state_change=None, on_transition=None, stop_grace_period=1.0):
     registry = {"mock": node_fn}
     return BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=TWO_STATE_CONFIG,
         node_registry=registry,
@@ -320,6 +323,57 @@ async def test_stopping_the_run_cancels_a_drop_poll_still_in_flight():
     await asyncio.wait_for(machine.run(), timeout=1.0)
     await asyncio.sleep(0)
     assert poll.cancelled()
+
+
+class _Keys:
+    """A lease's input as far as the arbiter reaches: which keys are down."""
+
+    def __init__(self, client) -> None:
+        self.client = client
+        self.down: set[str] = set()
+
+    async def release_all(self) -> None:
+        self.down.clear()
+
+    async def close(self) -> None:
+        await self.release_all()
+
+
+async def test_a_machine_takes_its_leases_on_the_arbiter_it_is_handed():
+    """The app's one arbiter, shared with the authoring tools: never one of its own (Stage 2 of #301)."""
+    arbiter = Arbiter()
+    machine = BotMachine(arbiter=arbiter, clients=[], config=TWO_STATE_CONFIG, node_registry={})
+    assert machine.arbiter is arbiter
+
+
+async def test_a_stop_leaves_no_lease_held_and_no_key_down():
+    """Even a lease held by a task nothing cancelled: the run's end revokes every one."""
+    client = FakeClient()
+    arbiter = Arbiter(make_input=_Keys)
+    stray = None
+    keys = None
+
+    async def holds_forever():
+        nonlocal keys
+        async with arbiter.acquire(client, Owner.HOTKEY, detail="stray") as lease:
+            keys = lease.input
+            keys.down.add("W")
+            await asyncio.Event().wait()
+
+    async def node(machine, clients, params):
+        nonlocal stray
+        stray = asyncio.create_task(holds_forever())
+        await asyncio.sleep(0)
+        machine.stop()
+        return "SUCCESS"
+
+    machine = BotMachine(arbiter=arbiter, clients=[client], config=TWO_STATE_CONFIG, node_registry={"mock": node})
+    await asyncio.wait_for(machine.run(), timeout=1.0)
+
+    assert keys.down == set(), "let go as the run ended, before the holder has even unwound"
+    with pytest.raises(LeaseLost):
+        await asyncio.wait_for(stray, 1.0)
+    assert arbiter.holder(client) is None
 
 
 async def test_stop_before_run_exits_immediately():
@@ -733,7 +787,7 @@ CONDITIONAL_ONLY_CONFIG = {
 
 def make_machine_conditional(node_fn):
     registry = {"mock": node_fn}
-    return BotMachine(clients=[], config=CONDITIONAL_ONLY_CONFIG, node_registry=registry)
+    return BotMachine(arbiter=Arbiter(), clients=[], config=CONDITIONAL_ONLY_CONFIG, node_registry=registry)
 
 
 async def test_no_match_logs_warning_and_increments_counter(caplog):
@@ -795,7 +849,7 @@ async def test_consecutive_same_state_stops_at_per_state_limit(caplog):
 
     with caplog.at_level(logging.WARNING, logger="bartlebot.bot.machine"):
         registry = {"mock": node}
-        machine = BotMachine(clients=[], config=SELF_LOOP_ONLY_CONFIG, node_registry=registry)
+        machine = BotMachine(arbiter=Arbiter(), clients=[], config=SELF_LOOP_ONLY_CONFIG, node_registry=registry)
         await machine.run()
 
     assert machine._stop_flag.is_set()
@@ -817,6 +871,7 @@ async def test_consecutive_same_state_resets_on_state_change():
     # machine-level limit of 3; alternating states means counter always resets to 0
     registry = {"mock": node}
     machine = BotMachine(
+        arbiter=Arbiter(),
         clients=[],
         config=TWO_STATE_CONFIG,
         node_registry=registry,
@@ -846,7 +901,7 @@ async def test_consecutive_same_state_none_disables():
         "states": [{"id": "state_a", "node_type": "mock", "params": {}}],
         "transitions": [{"trigger": "advance", "source": "state_a", "dest": "state_a"}],
     }
-    machine = BotMachine(clients=[], config=config, node_registry=registry)
+    machine = BotMachine(arbiter=Arbiter(), clients=[], config=config, node_registry=registry)
     await machine.run()
 
     # Stopped by the node, not by the idle check
