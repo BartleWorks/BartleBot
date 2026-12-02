@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from bartleby.runtime import run_trace
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, LeaseLost, Owner, Preempted
 from bartleby.runtime.clients import sightings
 from transitions.extensions.asyncio import AsyncMachine
 from wizwalker.errors import ClientClosedError, ExceptionalTimeout, MemoryReadError
@@ -894,6 +894,25 @@ class BotMachine:
                         self._consecutive_same_state_count = 0
                         continue
                     self.last_result = "FAILURE"
+                except LeaseLost as lost:
+                    if self._stop_flag.is_set():
+                        break  # the stop's own revoke: the node ends with the run
+                    if isinstance(lost, Preempted) and lost.by >= Owner.COMBAT:
+                        # A fight or a recovery took a client from the node's step, as ambient
+                        # combat's cancel takes the node: no result and no transition, and the
+                        # state runs again from the start once whoever took it is done.
+                        self._rerunning = True
+                        self._log_machine(
+                            f"State {self._fmt_state(state_id)} interrupted ({lost}); it runs again afterwards",
+                            logging.INFO,
+                        )
+                        continue
+                    self._log_machine(
+                        f"Node in state {self._fmt_state(state_id)} lost a client it held ({lost});"
+                        " counting it as a FAILURE",
+                        logging.WARNING,
+                    )
+                    self.last_result = "FAILURE"
                 except Exception:
                     logger.exception("Node execution failed in state %s", self._fmt_state(state_id))
                     self.last_result = "FAILURE"
@@ -1082,7 +1101,14 @@ class BotMachine:
         Polls at POLL_INTERVAL normally. Once a banner is dismissed, switches to
         DIALOG_FAST_POLL_INTERVAL until a full Safety Delay window has elapsed with
         no further dialogue, so multi-banner conversations are advanced quickly.
+
+        Each press is core's ``advance_dialogue(wait=False)``: an ``Owner.HOTKEY`` lease taken only
+        for a client whose dialogue is open, and a client a fight or a relog holds is skipped
+        until the next poll rather than waited for, since a press queued behind them would land
+        on a screen read before they began. A walk is taken for the press, and walks on after it
+        (``walking``).
         """
+        from bartleby.runtime.actions.helpers import Member, advance_dialogue
         from bartleby.runtime.timing import DIALOG_FAST_POLL_INTERVAL
 
         from bartlebot.nodes import node_helpers
@@ -1096,16 +1122,10 @@ class BotMachine:
                     continue
                 if not self.clients:
                     continue
-                results = await asyncio.gather(
-                    *[node_helpers.advance_dialog_once(c) for c in self.clients],
-                    return_exceptions=True,
-                )
-                for i, r in enumerate(results):
-                    if r is True:
-                        self._ambient_dialog_last_seen = time.monotonic()
-                        self._log_machine(f"Ambient dialog dismissed on client {i}", logging.DEBUG)
-                    elif isinstance(r, Exception):
-                        self._log_machine(f"Ambient dialog watcher error on client {i}: {r}", logging.DEBUG)
+                members = [Member(c, slot) for slot, c in enumerate(self.clients, start=1)]
+                for member in await advance_dialogue(self.arbiter, members, wait=False):
+                    self._ambient_dialog_last_seen = time.monotonic()
+                    self._log_machine(f"Ambient dialog dismissed on {member.label}", logging.DEBUG)
             except Exception:
                 # One bad pass must not end the watcher for the rest of the run (#154).
                 logger.exception("Ambient dialog watcher failed; it carries on")
@@ -1400,10 +1420,14 @@ class BotMachine:
                 await asyncio.sleep(COMBAT_AFK_POLL_INTERVAL)
 
     async def _flee_idle_popups(self, clients: list) -> list:
-        """Click Flee on every one of *clients* showing "You Are Idle". Returns those it fled."""
+        """Click Flee on every one of *clients* showing "You Are Idle". Returns those it fled.
+
+        Each click is made under ``Owner.COMBAT``, as a fight's own flee is, so it waits for a
+        round still being cast for that player; every step of a round has a time limit.
+        """
         from bartleby.runtime.paths import COMBAT_AFK_FLEE_PATH, COMBAT_AFK_WINDOW_PATH
 
-        from bartlebot.nodes import node_helpers
+        from bartlebot.nodes import combat_runner, node_helpers
 
         shown = await asyncio.gather(
             *[node_helpers.is_visible_by_path(c, COMBAT_AFK_WINDOW_PATH) for c in clients],
@@ -1414,7 +1438,8 @@ class BotMachine:
             if up is not True:
                 continue
             try:
-                clicked = await node_helpers.click_by_path(client, COMBAT_AFK_FLEE_PATH)
+                async with self.arbiter.acquire(client, Owner.COMBAT, detail=combat_runner.CASTING):
+                    clicked = await node_helpers.click_by_path(client, COMBAT_AFK_FLEE_PATH)
             except Exception as exc:
                 self._log_machine(f"Idle popup: Flee could not be clicked on P{slot + 1} ({exc!r})", logging.DEBUG)
                 continue

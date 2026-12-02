@@ -20,6 +20,36 @@ so a stop leaves no key down; the stop itself awaits no lease. A client that unh
 forgotten on the arbiter by `clients/gone_clients.py`, and one lost during a run only once the
 run has ended, since a revoke mid-run would cancel a node's step.
 
+### Which owner each part of a run takes
+
+A lease covers the steps that press or settle, and is let go between them; memory reads take
+none, and neither do waits for the game. The trace names each input's lease, and
+`tools/run_trace_report.py`'s *Leases* lists those sent under none.
+
+| part of the run | owner and detail | where |
+|---|---|---|
+| a walk, a hop | `MOVEMENT` "walking", "hopping" | `nodes/walking.py` |
+| each fight round, its casts and flee | `COMBAT` "casting" | `combat_runner.casting_hold`, for `handle_combat` and the ambient session |
+| the idle popup's Flee | `COMBAT` "casting" | `_flee_idle_popups` |
+| an ambient dialogue press | `HOTKEY` "dialogue", skipping a held client | core's `advance_dialogue(wait=False)`, from `_ambient_dialog_watcher` |
+| a relog, Quit to back in the world | `RECOVERY` "relog" | `nodes/utility/relog.py`'s `log_out_and_in`, for the node and crash recovery |
+| a node's own click steps, and the pre-run's deck apply | none yet: `HOTKEY`, by `machine.hold` | Stage 5 of #301 (#362) |
+
+Outside a run, the editor's deck import and apply and the friend name field's read take
+`HOTKEY` on the same arbiter (`controller/decks.py`, `AppController`).
+
+- **A walk taken for a moment walks on.** A dialogue press or a resize (below `COMBAT`) takes a
+  walk's client and gives it back; the walk waits and goes on from where it stands
+  (`walking.RESUMES_BELOW`). A fight, a relog or a stop ends it.
+- **A step a fight or a recovery takes reruns its node.** A `Preempted` by `COMBAT` or
+  `RECOVERY` that reaches the run loop is handled as ambient combat's cancel is: no result, no
+  transition, the state runs again. A stop's revoke ends the node with the run, and any other lost
+  lease is its FAILURE.
+- **The health monitor presses nothing**, so it takes no lease: its answer to a disconnect modal
+  is to kill the process. The restricted-zone stop takes none either, and waits for none.
+- **Crash recovery's relaunch presses with none**: the client it drives through login and
+  character select is not yet a client of the run, and the controller holds resizes for the batch.
+
 ## Callback guards in BotMachine
 
 Every callback stored on `BotMachine` and invoked from the `run()` loop must be wrapped in try/except. A bare callback call will crash the FSM on any GUI exception. Follow the existing pattern for `on_state_change` and `on_transition`:

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, Owner
 from bartleby.runtime.combat import fight as core_fight
 from bartleby.shared.strategy_models import one_at_a_time
 from wizwalker import XYZ
@@ -171,6 +171,24 @@ async def test_the_duels_order_goes_to_the_runner(fast, combat):
     await _session(machine, combat)
 
     assert orders and set(orders) == {(2, 1)}
+
+
+async def test_each_round_of_an_ambient_fight_is_made_under_a_combat_lease(fast, combat, monkeypatch):
+    fighter = _client()
+    fighter.in_battle.return_value = True
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
+    held = []
+
+    async def fight(client, dsl, watch, number=None):
+        async with watch.hold_for(client) as lease:
+            held.append((machine.arbiter.holder(client) is lease, lease.owner, lease.detail))
+        client.in_battle.return_value = False
+
+    monkeypatch.setattr(core_fight, "_run_combat", fight)
+
+    await _session(machine, combat)
+
+    assert held == [(True, Owner.COMBAT, "casting")]
 
 
 async def test_the_strategy_is_resolved_per_slot_and_drops_are_credited_to_it(fast, combat):

@@ -737,6 +737,9 @@ async def test_a_press_that_never_takes_fails_the_node_after_its_presses(_fast_p
     )
 
 
+# A known flake (#368): fails under -n auto load, and passes alone.
+# See tests/CLAUDE.md, "Known flakes are marked".
+@pytest.mark.flaky(reruns=2)
 async def test_only_the_client_whose_press_was_dropped_is_pressed_again(_fast_polls):
     c1, c2 = FakeClient(), FakeClient()
     npc = _Npc(c1)

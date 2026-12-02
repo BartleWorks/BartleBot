@@ -19,6 +19,7 @@ import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from bartleby.runtime.arbiter import Owner, Preempted, held_here
 from bartleby.runtime.paths import (
     BACKPACK_CLOSE_BUTTON_PATH,
     CROWNS_SHOP_WINDOW_PATH,
@@ -658,6 +659,74 @@ class TestInBattle:
         (client,), (_game,) = games({"hangs_loading": True})
         assert await relog_node.log_out_and_in(machine, client, in_battle=True) == relog_node.ABANDONED
         assert machine.abandoned
+
+
+class TestRecoveryLease:
+    """Every press of a relog, its clicks, Esc and Play, is made under RECOVERY (Stage 4 of #301)."""
+
+    @staticmethod
+    def _record(monkeypatch, presses: list) -> None:
+        from bartleby.runtime.actions import node_helpers as core_helpers
+        from bartleby.runtime.launcher import auto_select
+
+        def held(target):
+            lease = held_here(target)
+            return (lease.owner, lease.detail) if lease else None
+
+        click, escape, play = (
+            core_helpers.click_by_path,
+            auto_select.press_escape,
+            auto_select.press_character_select_play,
+        )
+
+        async def _click(client, path):
+            presses.append(("click", held(client)))
+            return await click(client, path)
+
+        async def _escape(hwnd):
+            presses.append(("escape", held(hwnd)))
+            await escape(hwnd)
+
+        async def _play(hwnd):
+            presses.append(("play", held(hwnd)))
+            await play(hwnd)
+
+        set_helper(monkeypatch, "click_by_path", _click)
+        monkeypatch.setattr(auto_select, "press_escape", _escape)
+        monkeypatch.setattr(auto_select, "press_character_select_play", _play)
+
+    @pytest.mark.parametrize("in_battle", [False, True])
+    async def test_every_press_is_made_under_the_relog_lease(self, machine, games, monkeypatch, in_battle):
+        (client,), (_game,) = games({})
+        presses: list = []
+        self._record(monkeypatch, presses)
+
+        assert await relog_node.log_out_and_in(machine, client, in_battle=in_battle) == relog_node.BACK
+
+        kinds = {kind for kind, _ in presses}
+        assert {"click", "play"} <= kinds
+        assert in_battle == ("escape" in kinds)
+        assert {holder for _, holder in presses} == {(Owner.RECOVERY, "relog")}
+        assert machine.arbiter.holder(client) is None, "let go once the player is back"
+
+    async def test_a_fight_casting_for_the_player_gives_it_up(self, machine, games):
+        (client,), (_game,) = games({})
+        casting = asyncio.Event()
+        seen = []
+
+        async def round_():
+            try:
+                async with machine.arbiter.acquire(client, Owner.COMBAT, detail="casting"):
+                    casting.set()
+                    await asyncio.sleep(10)
+            except Preempted as lost:
+                seen.append(lost.by)
+
+        round_task = asyncio.create_task(round_())
+        await casting.wait()
+        assert await relog_node.log_out_and_in(machine, client, in_battle=True) == relog_node.BACK
+        await round_task
+        assert seen == [Owner.RECOVERY]
 
 
 class TestPastQuit:

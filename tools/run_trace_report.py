@@ -22,6 +22,10 @@ Sections, in order:
   walking into is unplanned, and a dungeon bot's passes should show none (Stage 5 of #322).
   Then what watching mobs cost the walks: the entity list read for mobs and gates, in all and
   at its longest.
+- **Leases**: every input by the lease its sender held (owner and detail), then the inputs
+  sent under none, by what and who sent them. Epic #301's bar is a run with none: Stage 4
+  leased fights, the idle-popup flee, the dialogue watcher and the relog, and Stage 5 the
+  nodes' own click steps. A relaunch's drive presses with none by decision.
 - **UI-tree walks**, **stalls** and **background reads**: the costs that land on the
   event loop itself.
 """
@@ -128,7 +132,8 @@ def _player(slot: int | None) -> str:
 
 def _describe_input(event: dict) -> str:
     if event["kind"] == "key":
-        return f"key {event['key']}" + (f" (held {event['hold']} s)" if event.get("hold") else "")
+        posted = " (posted)" if event.get("posted") else ""
+        return f"key {event['key']}{posted}" + (f" (held {event['hold']} s)" if event.get("hold") else "")
     if event["kind"] == "hotkey":
         return f"hotkey {event['keys']}"
     if event.get("window"):
@@ -328,6 +333,26 @@ def moves(trace: Trace) -> list[str]:
     return lines
 
 
+def leases(trace: Trace) -> list[str]:
+    """Every input by the lease its sender held, then those sent under none."""
+    inputs = [e for e in trace.events if e["kind"] in INPUT_KINDS]
+    if not inputs:
+        return ["No inputs in this trace."]
+    if not any("owner" in e for e in inputs):
+        return ["This trace predates lease holders (bartleby-core 0.19.1): its inputs name no lease."]
+    held = Counter((e["owner"], e.get("detail") or "") for e in inputs if e.get("owner"))
+    unleased = [e for e in inputs if not e.get("owner")]
+    lines = [f"{len(inputs) - len(unleased)} of {len(inputs)} inputs under a lease; {len(unleased)} under none"]
+    for (owner, detail), count in held.most_common():
+        lines.append(f"  {count:>5}  {owner}" + (f" ({detail})" if detail else ""))
+    if unleased:
+        lines.append("Under none, by what and who sent them:")
+        by_who = Counter((_describe_input(e), _who(e)) for e in unleased)
+        for (what, who), count in by_who.most_common():
+            lines.append(f"  {count:>5}  {what}  {who}")
+    return lines
+
+
 def walks(trace: Trace) -> list[str]:
     by_where: dict[tuple, list[dict]] = defaultdict(list)
     for event in trace.events:
@@ -392,6 +417,7 @@ def report(trace: Trace, slow_rounds: int = 3) -> str:
         ("Combat", combat(trace)),
         (f"The {slow_rounds} slowest rounds", slowest_rounds(trace, slow_rounds)),
         ("Moves", moves(trace)),
+        ("Leases", leases(trace)),
         ("UI-tree walks", walks(trace)),
         ("Stalls", stalls(trace)),
         ("Background reads", background(trace)),
