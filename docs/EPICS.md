@@ -689,8 +689,8 @@ middle of a card click or a quicksell page. https://claude.ai/artifact/MuhGHJT2N
 |---|---|---|---|
 | 1 | #244 | measure the run's polling load on the GUI thread, and consolidate it only if the numbers say so | landed: under the threshold |
 | 2 | #360 | one arbiter for the app, and the authoring tools leasing every input on it | landed |
-| 3 | #308 | resize running games while no bot runs, behind a setting that ships off | |
-| 3.5 | #366 | keep the walk planner's worker threads from stalling the event loop (added by Stage 1's numbers) | |
+| 3 | #308 | resize running games while no bot runs, behind a setting that ships off | landed |
+| 3.5 | #366 | keep the walk planner's worker threads from stalling the event loop (added by Stage 1's numbers) | landed: route search compiled (core 0.19.0) |
 | 4 | #361 | combat, the watchers that press and recovery under leases; the holder in the run trace | |
 | 5 | #362 | every node's clicks under a lease, through `machine.hold` (after `click-retries`) | |
 | 6 | #363 | resize during a run, down to the run floor (after core #44) | |
