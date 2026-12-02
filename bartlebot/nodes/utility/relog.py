@@ -57,6 +57,7 @@ ambient combat watcher fights meanwhile: it never cancels this node, so it moves
 import asyncio
 import logging
 
+from bartleby.runtime.actions.node_helpers import click_until_shown
 from bartleby.runtime.clients import group_manager
 from bartleby.runtime.combat.fight import slots_in_battle
 from bartleby.runtime.game import dialog_captions, wizard_names
@@ -82,6 +83,7 @@ from wizwalker.errors import ClientClosedError
 
 from bartlebot.nodes import node_helpers
 from bartlebot.nodes.param_schema import NodeSpec, ParamField, ReturnSpec
+from bartlebot.nodes.utility import realm_list
 from bartlebot.settings_manager import SettingsManager
 
 logger = logging.getLogger(__name__)
@@ -214,27 +216,36 @@ async def _open_settings_page(machine, client) -> bool:
     The Realms tab is the only tab that hides Quit, and a settings page opened fresh always
     shows it — so a page that comes up on Realms is closed and reopened rather than clicked
     around, which needs no knowledge of what the other tabs are called.
+
+    The spellbook button and the Preferences tab are each clicked again every Safety Delay
+    until their page shows, since a click sent while the spellbook is still opening can be
+    dropped. The button is a toggle, so it is clicked only while the spellbook reads closed
+    and no dialog has come up to take the click.
     """
+    interval = machine.get_option("Safety Delay", 3.0)
+
+    async def _spellbook_or_dialog() -> bool:
+        return await node_helpers.is_spellbook_open(client) or await node_helpers.modal_showing(client)
+
     for attempt in range(_MENU_ATTEMPTS):
         if not await _clear_modals(machine, client):
             return False
-        await node_helpers.click_by_path(client, SPELLBOOK_BUTTON_PATH)
-        if not await node_helpers.poll_until(
-            lambda: node_helpers.is_visible_by_path(client, SPELLBOOK_PREFERENCES_TAB_PATH),
-            TRIGGER_TIMEOUT,
-            POLL_INTERVAL,
-        ):
+        await click_until_shown(
+            client, SPELLBOOK_BUTTON_PATH, _spellbook_or_dialog, interval=interval, timeout=TRIGGER_TIMEOUT
+        )
+        if not await node_helpers.is_spellbook_open(client):
             if attempt + 1 < _MENU_ATTEMPTS and await node_helpers.modal_showing(client):
                 machine.log("relog: a dialog opened over the spellbook — closing it", logging.DEBUG)
                 continue
             machine.log("relog: spellbook did not open", logging.WARNING)
             return False
 
-        await node_helpers.click_by_path(client, SPELLBOOK_PREFERENCES_TAB_PATH)
-        if not await node_helpers.poll_until(
+        if not await realm_list.click_tab(
+            client,
+            SPELLBOOK_PREFERENCES_TAB_PATH,
             lambda: node_helpers.is_visible_by_path(client, SETTINGS_QUIT_BUTTON_PATH),
-            TRIGGER_TIMEOUT,
-            POLL_INTERVAL,
+            interval=interval,
+            timeout=TRIGGER_TIMEOUT,
         ):
             if await node_helpers.is_visible_by_path(client, REALM_CURRENT_NAME_PATH) and attempt + 1 < _MENU_ATTEMPTS:
                 machine.log("relog: settings page opened on the Realms tab — reopening it", logging.DEBUG)
@@ -299,6 +310,23 @@ async def _disconnected(client) -> bool:
         return await node_helpers.identify_modal(client) in dialog_captions.DISCONNECTS
     except Exception:
         return False
+
+
+async def _quit_unanswered(client) -> bool:
+    """Whether a Quit click went nowhere: the client is still in the world, with Quit showing and no dialog up.
+
+    Each part rules out a click that landed. A dialog is the game's answer to Quit, or one
+    over the page that took the click, and the wait answers it. A loading screen, character
+    select, or a client too far gone to read, is a logout under way, where Quit's spot is
+    no longer Quit.
+    """
+    if await node_helpers.modal_showing(client):
+        return False
+    if not await node_helpers.is_visible_by_path(client, SETTINGS_QUIT_BUTTON_PATH):
+        return False
+    if await auto_select.at_character_select(client):
+        return False
+    return await _back_in_world(client)
 
 
 _DISCONNECTED = "lost its connection to the game"
@@ -393,9 +421,10 @@ async def _log_out_and_in(machine, client, *, in_battle: bool, pacing: RelogPaci
     # normally absent.
     refusal: str | None = None
     disconnected = False
+    answered = False
 
     async def _reached_char_select() -> bool:
-        nonlocal refusal, disconnected
+        nonlocal refusal, disconnected, answered
         if machine.is_handed_to_recovery(client):
             return True
         if await auto_select.at_character_select(client):
@@ -404,13 +433,41 @@ async def _log_out_and_in(machine, client, *, in_battle: bool, pacing: RelogPaci
             disconnected = True
             return True
         outcome = await node_helpers.resolve_modal(client)
+        answered = outcome.answered
         refusal = outcome.refusal
         return refusal is not None
 
-    if not await node_helpers.poll_until(_reached_char_select, RELOG_CHAR_SELECT_TIMEOUT, POLL_INTERVAL):
+    # A Quit click can be dropped, and one wait for character select then cost the whole
+    # minute and a FAILURE. Quit is no toggle, so it is clicked again every Safety Delay,
+    # but only while the click plainly went nowhere (_quit_unanswered): a click on its spot
+    # once the client has left the world could land on character select's own buttons.
+    interval = max(machine.get_option("Safety Delay", 3.0), POLL_INTERVAL)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + RELOG_CHAR_SELECT_TIMEOUT
+    last_sent = loop.time()
+    quits = 1
+    reached = False
+    while True:
+        if await _reached_char_select():
+            reached = True
+            break
+        now = loop.time()
+        if now >= deadline:
+            break
+        if answered:
+            # The click a dialog just took is the game moving on: the next Quit waits a full interval.
+            last_sent = now
+        elif now - last_sent >= interval and await _quit_unanswered(client):
+            machine.log("relog: Quit showed nothing — clicking it again", logging.DEBUG)
+            await node_helpers.click_by_path(client, SETTINGS_QUIT_BUTTON_PATH)
+            quits += 1
+            last_sent = loop.time()
+        await asyncio.sleep(POLL_INTERVAL)
+
+    if not reached:
         if await _back_in_world(client):
             machine.log(
-                "relog: character select never appeared after Quit — the player is still in the world",
+                f"relog: character select never appeared after {quits} Quit click(s) — the player is still in the world",
                 logging.WARNING,
             )
             return FAILED
@@ -541,7 +598,8 @@ async def run(machine, clients: list, params: dict) -> str:
       2. Close the crowns shop and any dialog over the screen, open the spellbook, open
          Preferences, and make sure the Quit button is showing.
       3. Click Quit and wait for the character select screen, confirming the warning the
-         game raises when logging out of a dungeon or with Dungeon Recall open.
+         game raises when logging out of a dungeon or with Dungeon Recall open. Quit is
+         clicked again every Safety Delay while it plainly went nowhere.
       4. Press Play, and keep pressing while the screen is still up.
       5. Wait for the world to be readable again, and close the crowns shop if the login opened it.
       6. Put health monitoring back, then re-form the group once no player is in a fight.

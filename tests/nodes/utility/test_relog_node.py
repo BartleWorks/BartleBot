@@ -67,6 +67,12 @@ class FakeGame:
     misclick leaves it (#280), and ``shop_on_login`` one the login opens, which shows
     ``shop_login_lag`` reads after the world does, as the first login of the day's can. Like
     a dialog it swallows every click; ESC closes it unless ``shop_stubborn``.
+
+    ``dropped`` is a path and how many of its clicks are lost first, as one sent while the
+    spellbook is still opening can be. ``quit_lag`` is how long a Quit that landed takes to
+    leave the settings page, and ``quit_always_visible`` a Quit button that goes on reading
+    visible after the page is gone, as a control in a hidden window can. ``screen`` is where
+    the client starts. The spellbook button is a toggle, as in the game.
     """
 
     def __init__(
@@ -90,7 +96,14 @@ class FakeGame:
         shop_on_login: bool = False,
         shop_stubborn: bool = False,
         shop_login_lag: int = 0,
+        dropped: tuple[list[str], float] | None = None,
+        quit_lag: float = 0.0,
+        quit_always_visible: bool = False,
+        screen: str = "world",
     ):
+        self.dropped = {tuple(dropped[0]): dropped[1]} if dropped else {}
+        self.quit_lag = quit_lag
+        self.quit_always_visible = quit_always_visible
         self.shop_open = shop
         self.shop_on_login = shop_on_login
         self.shop_login_lag = shop_login_lag
@@ -105,7 +118,7 @@ class FakeGame:
         self.escapes = 0
         self.load_seconds = load_seconds
         self._loading_from = 0.0
-        self.screen = "world"
+        self.screen = screen
         self.logout_hangs = logout_hangs
         self.hangs_loading = hangs_loading
         self.crashes_loading = crashes_loading
@@ -136,7 +149,7 @@ class FakeGame:
         if path in (SPELLBOOK_PREFERENCES_TAB_PATH, DECK_CONFIGURATION_PATH):
             return self.screen in ("spellbook", "settings")
         if path == SETTINGS_QUIT_BUTTON_PATH:
-            return self.screen == "settings" and not self.opens_on_realms
+            return self.quit_always_visible or (self.screen == "settings" and not self.opens_on_realms)
         if path == REALM_CURRENT_NAME_PATH:
             return self.screen == "settings" and self.opens_on_realms
         if path in (MESSAGE_BOX_CENTER, MESSAGE_BOX_RIGHT):
@@ -175,12 +188,17 @@ class FakeGame:
             if path in self.over_world[1] and not self.stubborn:
                 self.over_world = None
             return
+        if self.dropped.get(tuple(path), 0) > 0:
+            self.dropped[tuple(path)] -= 1
+            return
         if path == SPELLBOOK_BUTTON_PATH and self.screen == "world" and self.dialog_on_open:
             self.over_world, self.dialog_on_open = self.dialog_on_open, None
             return
         if path == SPELLBOOK_BUTTON_PATH and self.screen == "world":
             self.opens += 1
             self.screen = "spellbook"
+        elif path == SPELLBOOK_BUTTON_PATH and self.screen in ("spellbook", "settings"):
+            self.screen = "world"
         elif path == SPELLBOOK_PREFERENCES_TAB_PATH and self.screen == "spellbook":
             self.screen = "settings"
         elif path == BACKPACK_CLOSE_BUTTON_PATH:
@@ -188,6 +206,17 @@ class FakeGame:
             self.opens_on_realms = False
             self.screen = "world"
         elif path == SETTINGS_QUIT_BUTTON_PATH and self.screen == "settings":
+            if self.quit_lag:
+                asyncio.get_running_loop().call_later(self.quit_lag, self._quit_lands)
+            else:
+                self._quit_lands()
+        elif path == MESSAGE_BOX_CENTER and self.screen == "dialog":
+            self.screen = "char_select"
+        elif path == MESSAGE_BOX_RIGHT and self.screen == "dialog":
+            self.screen = "settings"
+
+    def _quit_lands(self) -> None:
+        if self.screen == "settings":
             if self.disconnects == "on_quit":
                 self.screen = "disconnected"
             elif self.quit_dialog:
@@ -196,10 +225,6 @@ class FakeGame:
                 self.screen = "loading_out"
             else:
                 self.screen = "char_select" if self.reaches_char_select else "settings"
-        elif path == MESSAGE_BOX_CENTER and self.screen == "dialog":
-            self.screen = "char_select"
-        elif path == MESSAGE_BOX_RIGHT and self.screen == "dialog":
-            self.screen = "settings"
 
     def press_escape(self) -> None:
         """Esc opens the settings page from the world, in battle or not, and closes it again."""
@@ -288,6 +313,7 @@ def games(monkeypatch):
     set_helper(monkeypatch, "press_key_until_gone", _press_key_until_gone)
     # Cadences, never ceilings — the fakes count polls, not seconds.
     monkeypatch.setattr(relog_node, "POLL_INTERVAL", 0.001)
+    set_helper(monkeypatch, "POLL_INTERVAL", 0.001)
     monkeypatch.setattr(relog_node, "TRIGGER_TIMEOUT", 0.2)
     monkeypatch.setattr(relog_node, "RELOG_CHAR_SELECT_TIMEOUT", 0.2)
     monkeypatch.setattr(relog_node, "RELOG_IN_GAME_TIMEOUT", 0.5)
@@ -377,6 +403,60 @@ class TestRealmsTabGuard:
             assert await relog_node.run(machine, clients, {}) == "FAILURE"
         assert game.opens == 1
         assert SETTINGS_QUIT_BUTTON_PATH not in game.clicks
+
+
+class TestDroppedClicks:
+    """The game drops a click sent while the spellbook is still opening; one lost click used to fail the relog."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [SPELLBOOK_BUTTON_PATH, SPELLBOOK_PREFERENCES_TAB_PATH, SETTINGS_QUIT_BUTTON_PATH],
+        ids=["spellbook", "preferences", "quit"],
+    )
+    async def test_a_dropped_click_is_sent_again_and_the_relog_carries_on(self, machine, games, path):
+        clients, (game,) = games({"dropped": (path, 2)})
+        assert await relog_node.run(machine, clients, {}) == "SUCCESS"
+        assert game.clicks.count(path) == 3
+        assert game.screen == "world"
+
+    async def test_an_open_spellbook_is_not_clicked_shut(self, machine, games):
+        """The spellbook button is a toggle: clicked on an open spellbook, it closes it."""
+        clients, (game,) = games({"screen": "spellbook"})
+        assert await relog_node.run(machine, clients, {}) == "SUCCESS"
+        assert game.clicks == [SPELLBOOK_PREFERENCES_TAB_PATH, SETTINGS_QUIT_BUTTON_PATH]
+
+    async def test_a_slow_quit_is_waited_for_without_a_second_click(self, games):
+        machine = FakeMachine(options={"Safety Delay": 0.5})
+        clients, (game,) = games({"quit_lag": 0.05})
+        assert await relog_node.run(machine, clients, {}) == "SUCCESS"
+        assert game.clicks.count(SETTINGS_QUIT_BUTTON_PATH) == 1
+
+    async def test_quit_is_not_clicked_again_once_the_client_has_left_the_world(self, machine, games):
+        """Its spot is no longer Quit there, whatever the button's own flag still reads."""
+        machine.recovers = True
+        clients, (game,) = games({"logout_hangs": True, "quit_always_visible": True})
+        with pytest.raises(ClientClosedError):
+            await relog_node.run(machine, clients, {})
+        assert game.clicks.count(SETTINGS_QUIT_BUTTON_PATH) == 1
+
+    async def test_quit_is_not_clicked_again_while_the_game_asks_about_it(self, machine, games):
+        """The dungeon question is the game's answer to Quit; the wait answers it instead."""
+        clients, (game,) = games(
+            {
+                "quit_dialog": (DUNGEON_LOGOUT_CAPTION, (MESSAGE_BOX_CENTER, MESSAGE_BOX_RIGHT)),
+                "quit_always_visible": True,
+            }
+        )
+        assert await relog_node.run(machine, clients, {}) == "SUCCESS"
+        assert game.clicks.count(SETTINGS_QUIT_BUTTON_PATH) == 1
+
+    async def test_a_spellbook_click_that_never_takes_is_sent_until_the_timeout(self, machine, games):
+        clients, (game,) = games({"dropped": (SPELLBOOK_BUTTON_PATH, float("inf"))})
+        assert await relog_node.run(machine, clients, {}) == "FAILURE"
+        assert game.clicks.count(SPELLBOOK_BUTTON_PATH) > 2
+        assert SPELLBOOK_PREFERENCES_TAB_PATH not in game.clicks
+        assert any("spellbook did not open" in msg for msg, _ in machine.logs)
+        assert machine.abandoned == []
 
 
 # The game's own en-US text for the two logout warnings, as the snapshot holds it.
@@ -524,7 +604,12 @@ class TestFailurePaths:
         clients, (game,) = games({"reaches_char_select": False})
         with caplog.at_level(logging.WARNING):
             assert await relog_node.run(machine, clients, {}) == "FAILURE"
-        assert any("character select never appeared" in msg and "still in the world" in msg for msg, _ in machine.logs)
+        quits = game.clicks.count(SETTINGS_QUIT_BUTTON_PATH)
+        assert quits > 1  # clicked again every Safety Delay until the timeout
+        assert any(
+            f"character select never appeared after {quits} Quit click(s)" in msg and "still in the world" in msg
+            for msg, _ in machine.logs
+        )
         assert machine.abandoned == []
 
     async def test_one_failure_fails_the_node_for_the_group(self, machine, games):
