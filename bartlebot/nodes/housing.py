@@ -36,6 +36,7 @@ from bartleby.runtime.paths import (
     housing_castle_equipped_icon_path,
     housing_castle_row_path,
 )
+from bartleby.runtime.press_leases import press_lease
 from bartleby.runtime.timing import (
     HOUSING_EQUIP_TIMEOUT,
     HOUSING_OPEN_RETRIES,
@@ -72,7 +73,8 @@ async def open_page(client) -> bool:
         ):
             return True
         logger.debug("housing page did not open on attempt %d; pressing ESC", attempt)
-        await client.send_key(Keycode.ESC, 0.1)
+        async with press_lease(client):
+            await client.send_key(Keycode.ESC, 0.1)
         await asyncio.sleep(POLL_INTERVAL)
     return False
 

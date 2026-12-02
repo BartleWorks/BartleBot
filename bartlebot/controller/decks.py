@@ -5,11 +5,10 @@ as a job of its own, one at a time; and before a run, every player's deck from t
 active Bot Combat Strategy, as part of the pre-run setup. The game's side is
 ``combat/deck_io``. What is stored is the active strategy's ``player_decks``.
 
-An import or apply from the tab or the dialog holds its client for its whole click sequence
-(``Owner.HOTKEY``, on the app's one arbiter), since ``deck_io`` decides a page has settled
-from its icons holding still: a game resizing to follow its tile meanwhile (Stage 3 of #301)
-waits for it, and one already resizing finishes first. The pre-run apply runs before the
-first node, while nothing resizes, and leases from Stage 5 of #301.
+An import or apply, from the tab, the dialog or the pre-run, holds its client for its whole
+click sequence (``Owner.HOTKEY``, on the app's one arbiter), since ``deck_io`` decides a page has
+settled from its icons holding still and clicks where it read them: a game resizing to follow its
+tile meanwhile (Stage 3 of #301) waits for it, and one already resizing finishes first.
 """
 
 from __future__ import annotations
@@ -531,7 +530,12 @@ class Decks:
         will not apply is a degraded run, not a cancelled one.
         """
         try:
-            await apply_deck(client, deck_data, slot=slot)
+            # One lease for the whole apply, as from the tab: deck_io decides a page has settled
+            # from its icons holding still, and clicks where it read them.
+            async with self._hold(client, "deck apply"):
+                await apply_deck(client, deck_data, slot=slot)
+        except LeaseLost as lost:
+            logger.warning("Deck for slot %d not applied: %s. The run goes on with the deck it has", slot, lost)
         except DeckPageLocked as locked:
             logger.warning("Deck for slot %d not applied: %s. The run goes on with the deck it has", slot, locked)
         except TimeoutError:

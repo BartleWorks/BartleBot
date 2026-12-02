@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from bartleby.runtime import run_trace
-from bartleby.runtime.arbiter import Busy, LeaseLost, Owner, Preempted
+from bartleby.runtime.arbiter import Busy, LeaseLost, Owner, Preempted, held_here
 from bartleby.runtime.clients import game_keys, group_manager
 from bartleby.runtime.movement import zone_maps
 from bartleby.runtime.movement.patrols import Patrol, distance_to_segments, segments
@@ -794,6 +794,9 @@ async def walk_clients(
     starting is what it is for, so it ends the walk as done and nothing waits for a preempt.
     Every other mob is avoided as on any walk.
 
+    A walk is never started inside a lease its caller holds on one of *clients*: it raises
+    RuntimeError, where it would otherwise wait on that lease forever.
+
     A walk that ends in a fight while ambient combat is already running a session (a wisp or
     the move after a fight, walked by the session itself) waits for nothing: nothing will
     preempt it.
@@ -812,6 +815,10 @@ async def walk_clients(
     target. A walk into a fight or an exit always walks, and so does every walk in a zone that
     has refused a port this run (``machine.no_port_zones``).
     """
+    if held := [c for c in clients if held_here(c) is not None]:
+        # Each walk takes its client's movement lease in a task of its own, which would wait
+        # behind the lease this code holds for as long as it holds it: never let go.
+        raise RuntimeError(f"a walk inside a lease its own code holds on {len(held)} of its client(s)")
     labels = list(numbers) if numbers is not None else player_numbers(machine, clients)
     avoid = bool(machine.get_option(AVOID_MOBS, AVOID_MOBS_OPTION.default))
     port_map = getattr(machine, "port_map", None)

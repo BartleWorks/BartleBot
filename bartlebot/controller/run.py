@@ -23,6 +23,7 @@ from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.clients import group_manager
 from bartleby.runtime.clients.window_kill import force_close_client
 from bartleby.runtime.game import wizard_names
+from bartleby.runtime.press_leases import leasing_presses
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -448,7 +449,10 @@ class Run:
             # Inside the try so the finally still tears down if the user stops during
             # a slow apply, and after add_gui_callback so failures reach this run's
             # log panel rather than the previous run's. Its own task, so Stop can cancel it.
-            self._pre_run = asyncio.ensure_future(run_trace.traced(self._run_pre_run_setup(), "pre_run"))
+            # Its presses under leases as the run's are, the deck apply's, the group's and the
+            # port survey's (Stage 5 of #301): the hold reaches the task as it is started.
+            with leasing_presses(machine.press_hold):
+                self._pre_run = asyncio.ensure_future(run_trace.traced(self._run_pre_run_setup(), "pre_run"))
             try:
                 await self._pre_run
             except asyncio.CancelledError:

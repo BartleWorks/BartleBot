@@ -7,12 +7,14 @@ import re
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from bartleby.runtime import run_trace
 from bartleby.runtime.arbiter import Arbiter, LeaseLost, Owner, Preempted
 from bartleby.runtime.clients import sightings
+from bartleby.runtime.press_leases import leasing_presses
 from transitions.extensions.asyncio import AsyncMachine
 from wizwalker.errors import ClientClosedError, ExceptionalTimeout, MemoryReadError
 
@@ -42,6 +44,9 @@ if TYPE_CHECKING:
     from bartlebot.clients.port_map import PortMap
 
 _QTY_PREFIX = re.compile(r"^(\d+)\s+(.+)$")
+
+#: The detail of the lease a press takes for itself when its code holds none (press_hold).
+PRESS = "press"
 
 # Node types the ambient combat watcher never cancels. handle_combat is already fighting
 # (the watcher leaves its fights alone entirely); relog is itself the recovery, and waits out a
@@ -773,8 +778,22 @@ class BotMachine:
             final = ", ".join(f"{name} = {variables.format_value(value)}" for name, value in self._variables.items())
             logger.info("Variables: %s", final)
 
+    def press_hold(self, client) -> AbstractAsyncContextManager:
+        """The lease a press takes when the code making it holds none on *client*.
+
+        ``Owner.HOTKEY`` on the run's arbiter, for that one press (core's ``press_leases``):
+        :meth:`run` installs it for every task of the run, and the controller for the pre-run
+        steps. A lease taken around a call to a helper of core's would be held through the
+        game's waits inside it, where the dialogue watcher needs the client.
+        """
+        return self.arbiter.acquire(client, Owner.HOTKEY, detail=PRESS)
+
     async def run(self) -> None:
-        """Drive the FSM until stop() is called."""
+        """Drive the FSM until stop() is called, every press made under a lease (press_hold)."""
+        with leasing_presses(self.press_hold):
+            await self._drive()
+
+    async def _drive(self) -> None:
         self._health_monitor = ClientHealthMonitor(
             clients_ref=lambda: self.clients,
             stop_flag=self._stop_flag,
