@@ -838,6 +838,98 @@ async def test_a_top_up_whose_mark_fails_stays_and_the_trip_goes_on():
     assert _bought(buy) == [buyer]
 
 
+# ── Outside Mark Zone, with a mark there from earlier in the run ───────────────
+
+_HUB = "Ahmarra/AH_Z00_BaleFlotilla"
+_ENTRANCE = mark_location.Mark("MyDungeon", XYZ(10.0, 20.0, 30.0))
+_AT_ENTRANCE = {"zone": "MyDungeon", "xyz": {"x": 10.0, "y": 20.0, "z": 30.0}}
+
+
+def _fled(machine: FakeMachine, client: FakeClient, mark: mark_location.Mark = _ENTRANCE) -> FakeClient:
+    """`client` in the world's hub, as a flee leaves it, holding a mark set earlier in the run."""
+    client.zone_name.return_value = _HUB
+    mark_location._remember(machine, client, mark)
+    return client
+
+
+async def test_a_fled_buyer_buys_without_marking_and_recalls_to_its_mark_in_mark_zone():
+    """Out of potions and mana in the hub: no mark there, and back to the dungeon entrance."""
+    machine = _machine()
+    stayer, broke = _fled(machine, _well_stocked_client()), _fled(machine, _no_mana_client())
+    mark = AsyncMock(return_value="SUCCESS")
+    recalls: list = []
+
+    async def recall(_machine, clients, params):
+        recalls.append((clients, params))
+        return "SUCCESS"
+
+    calls, ports = _ported(machine)
+    params = {**_PARAMS, "mark_zone": "MyDungeon"}
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        patch.object(teleport_to_marked_location, "run", new=recall),
+        _mark_button(broke),
+        _buy_fills(),
+        ports,
+        _trip_ok(),
+    ):
+        result = await hp.run(machine, [stayer, broke], params)
+
+    assert result == "SUCCESS"
+    mark.assert_not_awaited()
+    assert recalls == [([broke], _AT_ENTRANCE)]
+    assert broke.potions["charge"] == 9, "short of a recall's cost, it drank one it bought"
+    assert calls == []
+
+
+async def test_a_buyer_outside_mark_zone_whose_mark_is_somewhere_else_still_fails():
+    machine = _machine()
+    client = _fled(machine, _no_mana_client(), mark_location.Mark("OtherDungeon", XYZ(0.0, 0.0, 0.0)))
+    home = AsyncMock(return_value=True)
+
+    with patch.object(wc, "teleport_home_and_verify_dorm", new=home):
+        result = await hp.run(machine, [client], {**_PARAMS, "mark_zone": "MyDungeon"})
+
+    assert result == "FAILURE"
+    home.assert_not_awaited()
+    assert any("no mark there from this run" in msg for msg, _ in machine.logs)
+
+
+async def test_a_top_up_outside_mark_zone_with_a_mark_there_goes_along():
+    machine = _machine()
+    buyer, short = _fled(machine, _depleted_client()), _fled(machine, _short_client())
+    mark = AsyncMock(return_value="SUCCESS")
+    recalled, recall = _recording()
+    buy = AsyncMock(side_effect=_fill)
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        patch.object(teleport_to_marked_location, "run", new=recall),
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        _trip_ok(),
+    ):
+        result = await hp.run(machine, [buyer, short], {**_PARAMS, "mark_zone": "MyDungeon"})
+
+    assert result == "SUCCESS"
+    mark.assert_not_awaited()
+    assert _bought(buy) == recalled == [buyer, short]
+
+
+async def test_a_buyer_in_mark_zone_marks_where_it_stands_whatever_the_record_says():
+    """Kept marks are for players outside Mark Zone; inside it, marking is as it always was."""
+    machine = _machine()
+    client = _depleted_client(zone="MyDungeon")
+    mark_location._remember(machine, client, _ENTRANCE)
+    marked, mark = _recording()
+
+    with patch.object(mark_location, "run", new=mark), _RECALL_OK, _BUY_OK, _trip_ok():
+        result = await hp.run(machine, [client], {**_PARAMS, "mark_zone": "MyDungeon"})
+
+    assert result == "SUCCESS"
+    assert marked == [client]
+
+
 async def test_a_buyer_with_no_mana_ports_to_a_top_up_that_recalled():
     broke, short = _no_mana_client(), _short_client()
     calls, ports = _ported(machine := _machine())

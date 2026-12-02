@@ -56,6 +56,7 @@ class _Hud:
         self.clicks = 0
         self.clicked_at: list[float] = []  # the event loop's clock at each click
         client.stats.current_mana = AsyncMock(side_effect=lambda: self.mana)
+        client.stats.max_mana = AsyncMock(return_value=1000)  # a mark or a recall costs 10
 
     def click(self) -> None:
         self.clicks += 1
@@ -486,6 +487,34 @@ async def test_a_remembered_mark_that_is_gone_is_set_again():
 
     assert result == "SUCCESS"
     assert hud.clicks == 1
+
+
+async def test_a_remembered_mark_stands_when_there_is_no_mana_to_show_it():
+    """Fled with empty mana: no mana grays RecallButton too, so the run's record is trusted."""
+    machine, client = _machine(), _ready_client()
+    ml._remember(machine, client, ml.Mark(_ZONE, XYZ(0.0, 0.0, 0.0)))
+    hud = _Hud(client, can_mark=False)  # RecallButton grayed, no timer: what empty mana shows
+    hud.mana = 0
+
+    with _game({client: hud}):
+        result = await ml.run(machine, [client], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert hud.clicks == 0
+
+
+async def test_no_mana_does_not_vouch_for_a_mark_set_elsewhere():
+    """Empty mana keeps only a mark the record puts on this spot; one elsewhere still fails."""
+    machine, client = _machine(), _ready_client()
+    ml._remember(machine, client, ml.Mark(_ZONE, XYZ(5000.0, 0.0, 0.0)))
+    hud = _Hud(client, can_mark=False)
+    hud.mana = 0
+
+    with _game({client: hud}):
+        result = await ml.run(machine, [client], _PARAMS)
+
+    assert result == "FAILURE"
+    assert hud.clicks == 0
 
 
 def test_forget_drops_only_that_client():

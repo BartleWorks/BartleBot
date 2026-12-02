@@ -58,6 +58,11 @@ NODE_SPEC = NodeSpec(
             "run then fails the node before anyone recalls."
         )
         + "\n\n"
+        + (
+            "A player already standing on its mark doesn't recall, so after Handle Potions sends "
+            "some players to buy, this node brings back the rest."
+        )
+        + "\n\n"
         + ARRIVAL_NOTE
     ),
 )
@@ -69,6 +74,8 @@ async def run(machine, clients: list, params: dict) -> str:
           client.zone_name(), node_helpers.click_by_path()
 
     Flow:
+      0. Leave out every client already standing on its mark (_on_mark). SUCCESS at once if
+         that is every client; steps 1 to 6 are for the rest.
       1. Verify all clients have mana (ratio > 0.0). Return FAILURE if any do not.
       2. Wait for RecallButton to be enabled on all clients. Return FAILURE if
          COMPASS_TELEPORT_TIMEOUT expires (indicates no mark has been set).
@@ -112,7 +119,16 @@ async def run(machine, clients: list, params: dict) -> str:
     else:
         machine.log("teleport_to_marked_location: expecting each client back on the mark it set in this run")
 
-    if not await recall(machine, clients):
+    # A client already on its mark stays: a recall would neither load nor move it, so the node
+    # would wait out TRIGGER_TIMEOUT for a trip that never starts. Handle Potions' buyers
+    # recall themselves, and stand on the mark when the node runs for everyone after.
+    here = await asyncio.gather(*[_on_mark(c, z, p) for c, z, p in zip(clients, expected_zones, expected_points)])
+    if any(here):
+        machine.log(f"Client(s) {[i + 1 for i, h in enumerate(here) if h]} already stand on their mark")
+    if all(here):
+        machine.log("SUCCESS: every client is already on its mark")
+        return "SUCCESS"
+    if not await recall(machine, [c for c, h in zip(clients, here) if not h]):
         return "FAILURE"
 
     # 7. Verify all clients are in the expected zone.
@@ -259,6 +275,14 @@ def _forget_marks(machine, clients: list, missed: list[int]) -> None:
             f"Forgot the marks of client(s) {[i + 1 for i in missed]}; the next Mark Location marks them again",
             logging.DEBUG,
         )
+
+
+async def _on_mark(client, zone: str, point: XYZ) -> bool:
+    """Whether `client` stands in `zone` within POSITION_MARGIN of `point`, its mark."""
+    current = await client.zone_name()
+    if current is None or not node_helpers.zone_matches(current, zone):
+        return False
+    return node_helpers.distance(await client.body.position(), point) <= POSITION_MARGIN
 
 
 def _point(data) -> XYZ | None:

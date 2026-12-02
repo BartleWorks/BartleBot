@@ -81,7 +81,9 @@ PARAM_SCHEMA: list[ParamField] = [
         label="Mark Zone",
         help=(
             "The zone players must be in before leaving to buy potions, so the mark lands somewhere "
-            "predictable, such as a dungeon entrance. The node fails if they're elsewhere."
+            "predictable, such as a dungeon entrance. A player elsewhere that marked in this zone "
+            "earlier in the run buys without marking and recalls to that mark; any other player "
+            "elsewhere fails the node."
         ),
         default="",
         required=False,
@@ -101,7 +103,8 @@ NODE_SPEC = NodeSpec(
         ReturnSpec(
             "FAILURE",
             (
-                "A player who ran out wasn't in Mark Zone, couldn't mark for a reason other than "
+                "A player who ran out was outside Mark Zone with no mark there from this run, "
+                "couldn't mark for a reason other than "
                 "mana, couldn't reach the potion shop, or couldn't mark or recall and then couldn't "
                 "teleport back to another player. Players can be left in the Commons."
             ),
@@ -143,8 +146,15 @@ NODE_SPEC = NodeSpec(
         + (
             "A trip takes as long for every player as for one, so each player short of a full set "
             "goes along to top up, and later trips are fewer. A player topping up stays behind "
-            "when it is outside Mark Zone, in the Dorm or Ravenwood, has too little mana to mark, "
-            "or its mark fails, and the others go without it."
+            "when it is outside Mark Zone with no mark there from this run, in the Dorm or "
+            "Ravenwood, has too little mana to mark, or its mark fails, and the others go without it."
+        )
+        + "\n\n"
+        + (
+            "With Mark Zone set, the node never marks anywhere else. Players who fled a fight land "
+            "in the world's hub with no mana: each drinks, and one out of potions goes to buy "
+            "and recalls to the mark it set in Mark Zone earlier in the run. Teleport to Marked "
+            "Location after this node brings back the players who didn't go."
         )
         + "\n\n"
         + ("A purchase that buys nothing, usually for lack of gold, is logged as a warning, and the node goes on.")
@@ -174,13 +184,16 @@ async def run(machine, clients: list, params: dict) -> str:
          a. If every buyer is already in the Commons, open the shop for them and the top-ups
             standing there, buy, and have any of them still below a threshold use a potion
             (no mark or recall needed). Return SUCCESS, or FAILURE if the shop does not open.
-         b. If mark_zone is set, every buyer must be in it. Return FAILURE if not.
+         b. If mark_zone is set, every buyer must be in it, or have marked in it earlier in
+            this run (_kept_marks): that one keeps its mark, never marking where it stands.
+            Return FAILURE for a buyer that is neither.
          c. Otherwise, guard against buyers stuck in a transit zone (Dorm, Ravenwood).
             Return FAILURE if any are found there.
       5. Snapshot each traveler's zone and position as its mark/recall target, and, under
          Player Realms: Separate, who shares whose realm (_realm_peers).
-      6. Sort the travelers. One whose MarkButton is grayed and whose mana is below a mark's
-         cost (mark_location.short_of_mana) skips the mark. The rest call mark_location.run();
+      6. Sort the travelers. One keeping its mark from 4b counts as marked. One whose
+         MarkButton is grayed and whose mana is below a mark's cost
+         (mark_location.short_of_mana) skips the mark. The rest call mark_location.run();
          one whose mark fails with its mana unchanged and below the cost (a click that got no
          answer) is counted as having no mana. A buyer with no mana goes anyway; a top-up that
          didn't mark stays behind. A buyer's mark failing any other way returns FAILURE,
@@ -197,8 +210,8 @@ async def run(machine, clients: list, params: dict) -> str:
           one that stayed, or a traveler that recalled (_port_back). Return SUCCESS when
           nobody is left waiting.
 
-    FAILURE: buyers not in mark_zone or stuck in a transit zone (Dorm/Ravenwood); a buyer's
-    mark failed for a reason other than mana; could not reach the dorm; navigation step
+    FAILURE: buyers neither in mark_zone nor marked there in this run, or stuck in a transit
+    zone (Dorm/Ravenwood); a buyer's mark failed for a reason other than mana; could not reach the dorm; navigation step
     failed; potion shop did not open after retries; a mover could not port back (no routes
     surveyed, nobody back to port to, no realm peer back under Separate, or the port failed).
     Movers left waiting stay in the Commons for recovery's Sync in zone to fetch.
@@ -259,7 +272,9 @@ async def run(machine, clients: list, params: dict) -> str:
     #     skip mark, HOME, and navigation; just open the shop and buy in place. A top-up
     #     joins only if it is standing there too.
     if all(z == COMMONS_ZONE for z in zones):
-        shoppers = buying_clients + _staying(machine, clients, top_ups, zone_of, lambda z: z != COMMONS_ZONE)
+        shoppers = buying_clients + _staying(
+            machine, clients, top_ups, zone_of, lambda c: zone_of[id(c)] != COMMONS_ZONE
+        )
         machine.log("Buying clients already in Commons; skipping mark and recall…")
         if not await _open_potion_shop(machine, shoppers):
             machine.log("FAILURE: could not open potion shop", logging.WARNING)
@@ -275,15 +290,25 @@ async def run(machine, clients: list, params: dict) -> str:
     #   recall would return clients to a transit zone rather than their actual origin.
     #   A buyer failing the check fails the node; a top-up failing it stays behind.
     _TRANSIT_ZONES = {DORM_ZONE, RAVENWOOD_ZONE}
+    kept: dict = {}
     if mark_zone:
-        if not all(z == mark_zone for z in zones):
-            wrong = [z for z in zones if z != mark_zone]
+        kept = _kept_marks(machine, buying_clients + top_ups, zone_of, mark_zone)
+        wrong = [z for c, z in zip(buying_clients, zones) if z != mark_zone and id(c) not in kept]
+        if wrong:
             machine.log(
-                f"FAILURE: buying clients not in mark_zone (expected={mark_zone!r}, found={wrong})",
+                f"FAILURE: buying clients not in mark_zone and with no mark there from this run "
+                f"(expected={mark_zone!r}, found={wrong})",
                 logging.WARNING,
             )
             return "FAILURE"
-        top_ups = _staying(machine, clients, top_ups, zone_of, lambda z: z != mark_zone)
+        top_ups = _staying(
+            machine, clients, top_ups, zone_of, lambda c: zone_of[id(c)] != mark_zone and id(c) not in kept
+        )
+        if keepers := [c for c in buying_clients + top_ups if id(c) in kept]:
+            machine.log(
+                f"Player(s) {_numbers(clients, keepers)} are outside {mark_zone!r}; they keep the mark "
+                "they set there earlier in this run, and recall to it"
+            )
     else:
         stuck = [z for z in zones if z in _TRANSIT_ZONES]
         if stuck:
@@ -294,7 +319,7 @@ async def run(machine, clients: list, params: dict) -> str:
                 logging.WARNING,
             )
             return "FAILURE"
-        top_ups = _staying(machine, clients, top_ups, zone_of, lambda z: z in _TRANSIT_ZONES)
+        top_ups = _staying(machine, clients, top_ups, zone_of, lambda c: zone_of[id(c)] in _TRANSIT_ZONES)
 
     # 5. Snapshot each traveler's current position for independent mark/recall.
     #    Using each client's own position ensures they recall to where they actually were,
@@ -302,7 +327,9 @@ async def run(machine, clients: list, params: dict) -> str:
     candidates = buying_clients + top_ups
     positions = await asyncio.gather(*[c.body.position() for c in candidates])
     recall_params = {
-        id(c): {"zone": zone_of[id(c)], "xyz": {"x": pos.x, "y": pos.y, "z": pos.z}}
+        id(c): _recall_point(kept[id(c)].zone, kept[id(c)].position)
+        if id(c) in kept
+        else _recall_point(zone_of[id(c)], pos)
         for c, pos in zip(candidates, positions)
     }
     for c in candidates:
@@ -321,7 +348,7 @@ async def run(machine, clients: list, params: dict) -> str:
     #    and ports back in step 14. The others still mark: making everyone skip the mark for
     #    one player's sake would turn its problem into a port for all. A top-up that doesn't
     #    mark, for any reason, stays: its potions can wait for the next trip.
-    outcomes = await asyncio.gather(*[_mark(machine, c, recall_params[id(c)]) for c in candidates])
+    outcomes = await asyncio.gather(*[_mark(machine, c, recall_params[id(c)], keeps=id(c) in kept) for c in candidates])
     outcome_of = dict(zip(map(id, candidates), outcomes))
     if any(outcome_of[id(c)] is _MarkOutcome.FAILED for c in buying_clients):
         machine.log("FAILURE: mark_location failed for one or more clients", logging.WARNING)
@@ -585,17 +612,38 @@ async def _short_of_full(clients: list, buyers: list) -> list:
 
 
 def _staying(machine, clients: list, top_ups: list, zone_of: dict, stays) -> list:
-    """The `top_ups` that still go: those whose zone `stays` rejects stay behind, logged.
+    """The `top_ups` that still go: those `stays` holds back stay behind, logged.
 
     A top-up never fails the node. Its potions can wait for the next trip, so a check that
     would fail a buyer leaves it where it is.
     """
-    left = [c for c in top_ups if stays(zone_of[id(c)])]
+    left = [c for c in top_ups if stays(c)]
     if left:
         machine.log(
             f"Player(s) {_numbers(clients, left)} stay in {[zone_of[id(c)] for c in left]} and top up another time"
         )
     return [c for c in top_ups if not _contains(left, c)]
+
+
+def _kept_marks(machine, travelers: list, zone_of: dict, mark_zone: str) -> dict:
+    """Each of `travelers` outside `mark_zone` that marked in it earlier in the run: its Mark, by id.
+
+    Such a player goes without marking and recalls to that mark, so a player that fled to its
+    world's hub never marks there. One standing in `mark_zone` marks where it stands, as always.
+    """
+    kept = {}
+    for c in travelers:
+        if zone_of[id(c)] == mark_zone:
+            continue
+        mark = mark_location.marked_at(machine, c)
+        if mark is not None and node_helpers.zone_matches(mark.zone, mark_zone):
+            kept[id(c)] = mark
+    return kept
+
+
+def _recall_point(zone: str, position) -> dict:
+    """Teleport to Marked Location's params for a recall to `position` in `zone`."""
+    return {"zone": zone, "xyz": {"x": position.x, "y": position.y, "z": position.z}}
 
 
 def _is_low(health: float, mana: float, health_threshold: float, mana_threshold: float) -> bool:
@@ -688,13 +736,18 @@ class _MarkOutcome(Enum):
     FAILED = auto()  # grayed for another reason (a house, a fight), or the mark wasn't confirmed
 
 
-async def _mark(machine, client, recall_params: dict) -> _MarkOutcome:
-    """Mark `client` where it stands, unless it has too little mana to.
+async def _mark(machine, client, recall_params: dict, *, keeps: bool = False) -> _MarkOutcome:
+    """Mark `client` where it stands, unless it has too little mana to, or `keeps` its mark.
+
+    One that keeps the mark it set in Mark Zone earlier in the run (_kept_marks) counts as
+    marked without a click: wherever it stands now is not where it should come back to.
 
     mark_location.run() fails without saying why, so the mana is checked here: a grayed
     MarkButton with mana below the cost before the call, or a failed mark with mana unchanged
     and below the cost after it, in case the game leaves the button lit below the cost.
     """
+    if keeps:
+        return _MarkOutcome.MARKED
     if not await node_helpers.is_enabled_by_path(client, MARK_BUTTON_PATH) and await mark_location.short_of_mana(
         client
     ):

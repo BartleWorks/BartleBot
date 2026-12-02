@@ -54,7 +54,9 @@ NODE_SPEC = NodeSpec(
     usage_notes=(
         (
             "Marking costs mana, so a player with no mana can't mark. If recall is on cooldown, the "
-            "node waits for it first."
+            "node waits for it first. A player with no mana that already marked this spot in this "
+            "run is left alone, as after fleeing a fight: the game can't show whether that mark "
+            "is still there, and the player couldn't mark again anyway."
         )
         + "\n\n"
         + (
@@ -134,8 +136,8 @@ async def run(machine, clients: list, params: dict) -> str:
 
     Flow:
       1. Leave out every client that already marked this spot in this run and still has a
-         mark (its RecallButton is enabled, or grayed only by recall's cooldown). SUCCESS at
-         once if that is every client.
+         mark (its RecallButton is enabled, or grayed only by recall's cooldown or by too
+         little mana to recall). SUCCESS at once if that is every client.
       2. Verify the rest can mark: MarkButton enabled. Return FAILURE if any cannot.
       3. Verify all clients are in zone. Return FAILURE if not.
       4. Walk any of the rest not already at xyz to the mark position.
@@ -321,7 +323,11 @@ async def _still_marked_here(machine, client, zone: str, target: XYZ) -> bool:
         return False
     # Cleared by hand, or by a same-spot click outside this run's record. A running recall
     # timer grays the button too, but only because a recall just used the mark, which keeps it.
-    return await _recall_enabled(client) or await node_helpers.is_visible_by_path(client, RECALL_TIMER_PATH)
+    if await _recall_enabled(client) or await node_helpers.is_visible_by_path(client, RECALL_TIMER_PATH):
+        return True
+    # So does too little mana to recall: a fled player has none. The button then can't show
+    # whether the mark is gone, and the player couldn't mark anyway, so the record stands.
+    return await short_of_mana(client)
 
 
 def _distance(a: XYZ, b: XYZ) -> float:

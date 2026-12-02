@@ -34,7 +34,7 @@ The bot stops after 5 consecutive failures on this node.
 
 **Usage notes**
 
-Marking costs mana, so a player with no mana can't mark. If recall is on cooldown, the node waits for it first.
+Marking costs mana, so a player with no mana can't mark. If recall is on cooldown, the node waits for it first. A player with no mana that already marked this spot in this run is left alone, as after fleeing a fight: the game can't show whether that mark is still there, and the player couldn't mark again anyway.
 
 Each player waits Safety Delay before marking, so the game knows where the player now stands. A mark set sooner can land where the player stood before the last teleport. Raise Safety Delay on a slow connection if marks fail or a recall lands somewhere else.
 
@@ -133,6 +133,8 @@ The bot stops after 5 consecutive failures on this node.
 **Usage notes**
 
 Leave Zone and Mark XYZ empty to check each player against the mark it set earlier in this run, with Mark Location or Handle Level Scaling. A player with no mark from this run then fails the node before anyone recalls.
+
+A player already standing on its mark doesn't recall, so after Handle Potions sends some players to buy, this node brings back the rest.
 
 If only some players arrive, the others teleport to one who did before the node fails. This needs every player on the others' friends lists.
 
