@@ -155,3 +155,14 @@ def test_one_client_on_4k_at_150_percent_keeps_the_largest(screen):
     screen(((2560, 1400), 1.5))
 
     assert window_panes.fitted_layout().resolution == (2560, 1440)
+
+
+def test_resizing_running_games_leaves_the_fit_as_it_was(screen):
+    """The fit sizes the panes around the launch-size grid, which every run still uses (Stage 3 of #301)."""
+    screen(_1080P_TASKBAR)
+    SettingsManager.instance().launch_profiles = [_profile(["a", "b"])]
+    off = window_panes.fitted_layout()
+
+    SettingsManager.instance().resize_clients = True
+
+    assert window_panes.fitted_layout() == off
