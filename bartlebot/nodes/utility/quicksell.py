@@ -7,11 +7,12 @@ import math
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from bartleby.runtime.clients import game_keys
+from bartleby.runtime.actions.node_helpers import click_until_shown, press_until_shown
 from bartleby.runtime.game import dialog_captions
 from bartleby.runtime.game.key_bindings import GameAction
 from bartleby.runtime.paths import (
     BACKPACK_CLOSE_BUTTON_PATH,
+    BACKPACK_PAGE_PATH,
     JEWEL_INVENTORY_SPACE_PATH,
     MESSAGE_BOX_CENTER,
     MESSAGE_BOX_LEFT,
@@ -106,7 +107,11 @@ NODE_SPEC = NodeSpec(
     params=PARAM_SCHEMA,
     returns=[
         ReturnSpec("SUCCESS", "Nothing was full, or the drops were sold."),
-        ReturnSpec("FAILURE", "The quicksell window didn't open, or the sale didn't finish."),
+        ReturnSpec(
+            "FAILURE",
+            "The backpack or the quicksell window didn't open, a step before the sale couldn't be "
+            "confirmed so nothing was sold, or the sale didn't finish.",
+        ),
     ],
     required_bot_options=[
         SAFETY_DELAY_OPTION,
@@ -172,9 +177,27 @@ NODE_SPEC = NodeSpec(
     + SAFETY_WARNING_DISABLED,
 )
 
-from bartleby.runtime.timing import POLL_INTERVAL, QUICKSELL_COMPLETE_TIMEOUT  # noqa: E402
+from bartleby.runtime.timing import (  # noqa: E402
+    BACKPACK_OPEN_TIMEOUT,
+    POLL_INTERVAL,
+    QUICKSELL_COMPLETE_TIMEOUT,
+    SHOP_OPEN_TIMEOUT,
+    TRIGGER_TIMEOUT,
+)
 
 _ROWS_PER_PAGE = 10
+
+#: The spellbook's jewel page, the window holding JEWEL_INVENTORY_SPACE_PATH. Read to tell
+#: whether the page shows, as core's decks module reads BACKPACK_PAGE_PATH.
+_JEWEL_PAGE_PATH = JEWEL_INVENTORY_SPACE_PATH[:-1]
+
+#: The sale's confirmation window, the one holding QUICKSELL_CONFIRM_SELL_PATH. Read rather
+#: than its button, which keeps reading visible once its window has closed.
+_CONFIRM_WINDOW_PATH = QUICKSELL_CONFIRM_SELL_PATH[:-1]
+
+#: Clicks on the All tab while the list stays as it was. Nothing says which tab shows, so a
+#: list that never changes may be All showing already, and is not clicked until a timeout.
+_ALL_TAB_CLICKS = 2
 
 #: Pages the page loop walks past what the two bags can hold before it gives up (#247).
 #:
@@ -598,8 +621,8 @@ def _is_item_entry_for(entry: str, names: set[str]) -> bool:
 async def run(machine, clients: list, params: dict) -> str:
     """
     APIs: client.backpack_space(), game_keys.press(client, GameAction.BACKPACK), game_keys.press(client, GameAction.JEWELS),
-          node_helpers.is_visible_by_path(), node_helpers.is_enabled_by_path(),
-          node_helpers.click_by_path(), node_helpers.get_text_by_path()
+          press_until_shown(), click_until_shown(), node_helpers.is_visible_by_path(),
+          node_helpers.is_enabled_by_path(), node_helpers.click_by_path(), node_helpers.get_text_by_path()
 
     Flow (per client, run concurrently via asyncio.gather):
       0. Resolve the five bot options via resolve_options(). Quicksell off is
@@ -608,29 +631,31 @@ async def run(machine, clients: list, params: dict) -> str:
          List option, the user's own list from Settings -> Bot, and the keywords
          implied by the sell_* bools that are off. The Options picker resolves the
          same way, so what it shows is what this will do.
-      2. Open the inventory page (B key); read backpack_space() to check if full.
-      3. Switch to the jewel page (Y key); read the jewel capacity text to check if full.
+      2. Open the inventory page (B key) until it shows; read backpack_space().
+      3. Switch to the jewel page (Y key) until it shows; read the jewel capacity text.
       4. If neither is full, close the backpack and return SUCCESS.
-      5. Click the quicksell open button on the jewel page.
-      6. Wait for the shop UI to appear (QUICKSELL_ALL_BUTTON).
-      7. Click the "All" tab to see all item types.
-      8. Click "Select All" to check every item.
-      9. Answer "include Crowns Items?" if it comes up: always yes, to include them.
-      10. If sell_pets is False, switch to the Pet tab, click All to deselect pets,
-          then return to the All tab.
-      11. Page through the quicksell list and uncheck any item the keep list keeps
+      5. Click the quicksell open button on the jewel page until the shop shows.
+      6. Show the "All" tab, read by the list it shows.
+      7. With Sell grayed (nothing selected), click "Select All" until Sell is enabled.
+      8. Answer "include Crowns Items?" if it comes up: always yes, to include them.
+      9. If sell_pets is False, switch to the Pet tab, click All once to deselect pets,
+         then return to the All tab, read by its list coming back.
+      10. Page through the quicksell list and uncheck any item the keep list keeps
           (``matching_keyword``: a keyword anywhere in the name, an item by its whole name).
-      12. If the Sell button is grayed out (all items unchecked), close the shop and
-          backpack and return SUCCESS.
-      13. Click the Sell button; wait for the sell confirmation dialog; confirm it.
-      14. Answer each dialog until the backpack is back (QUICKSELL_COMPLETE_TIMEOUT): the
+          A page is never processed twice: one whose next page cannot be seen to show ends
+          the sale unsold.
+      11. If the Sell button is grayed out after the keep list unchecked something, close the
+          shop and backpack and return SUCCESS.
+      12. Click Sell until the confirmation shows; click its Sell until it goes.
+      13. Answer each dialog until the backpack is back (QUICKSELL_COMPLETE_TIMEOUT): the
           sale's own questions (Crowns items, pets, the gold limit) are confirmed, since No
           cancels the sale, and anything else is cancelled. Each is clicked until it goes.
-      15. Close the backpack, clicking again until it is gone.
+          With Sell Pets off, the question about pets is declined instead, ending the sale.
+      14. Close the backpack, clicking again until it is gone.
 
-    FAILURE: quicksell open button did not appear; shop UI did not appear;
-    sell confirmation dialog did not appear; the backpack stayed open after the close
-    button had been clicked for ``WINDOW_CLOSE_TIMEOUT`` (a sale already made stands).
+    Anything that cannot be confirmed before the sale ends it with nothing sold: the shop
+    and the backpack are closed and the node returns FAILURE, saying why. Selling less than
+    asked is recoverable; selling a kept item is not.
     """
     # The one place the option layer is read. Everything below sees plain values;
     # which level answered each one is already in the log, written once per run by
@@ -661,7 +686,10 @@ async def run(machine, clients: list, params: dict) -> str:
 
     safety_delay: float = machine.get_option("Safety Delay", 3.0)
     results = await asyncio.gather(
-        *[_process_client(machine, c, keep_list, sell_pets, safety_delay) for c in clients],
+        *[
+            _process_client(machine, c, f"player {number}", keep_list, sell_pets, safety_delay)
+            for number, c in enumerate(clients, 1)
+        ],
         return_exceptions=True,
     )
     if any(isinstance(r, Exception) or r == "FAILURE" for r in results):
@@ -669,162 +697,356 @@ async def run(machine, clients: list, params: dict) -> str:
     return "SUCCESS"
 
 
-async def _process_client(machine, client, keep_list: list[str], sell_pets: bool, safety_delay: float) -> str:
+async def _inventory_page_shows(client) -> bool:
+    """The spellbook is open on its inventory page (read as core's decks module reads it)."""
+    return await node_helpers.is_spellbook_open(client) and await node_helpers.is_visible_by_path(
+        client, BACKPACK_PAGE_PATH
+    )
+
+
+async def _jewel_page_shows(client) -> bool:
+    """The spellbook is open on its jewel page, read from the page window itself."""
+    return await node_helpers.is_spellbook_open(client) and await node_helpers.is_visible_by_path(
+        client, _JEWEL_PAGE_PATH
+    )
+
+
+async def _process_client(machine, client, who: str, keep_list: list[str], sell_pets: bool, safety_delay: float) -> str:
     """Check both backpack types and quicksell once if either is full."""
-    # Open inventory page and check fullness.
-    await game_keys.press(client, GameAction.BACKPACK, 0.1)
-    await asyncio.sleep(POLL_INTERVAL)
+    # Both keys are toggles, and a press sent while the spellbook is still opening can be
+    # dropped. press_until_shown reads the page before every press, so neither key goes out
+    # while its page already shows, and a second press only after Safety Delay without it.
+    if not await press_until_shown(
+        client,
+        GameAction.BACKPACK,
+        lambda: _inventory_page_shows(client),
+        interval=safety_delay,
+        timeout=BACKPACK_OPEN_TIMEOUT,
+    ):
+        machine.log(f"FAILURE: {who}'s backpack did not open", logging.WARNING)
+        await _close_backpack(machine, client, who)
+        return "FAILURE"
     used, total = await client.backpack_space()
     inventory_full = used >= total
-    machine.log(f"quicksell: inventory {used}/{total} — {'full' if inventory_full else 'not full'}", logging.DEBUG)
+    machine.log(
+        f"quicksell: {who}'s inventory {used}/{total} — {'full' if inventory_full else 'not full'}", logging.DEBUG
+    )
 
-    # Switch to jewel page and check fullness.
-    await game_keys.press(client, GameAction.JEWELS, 0.1)
-    await asyncio.sleep(POLL_INTERVAL)
+    # Read only once the jewel page shows: read before it was drawn, the pouch read as
+    # unreadable, which counts as not full, and a full pouch went unsold.
+    if not await press_until_shown(
+        client,
+        GameAction.JEWELS,
+        lambda: _jewel_page_shows(client),
+        interval=safety_delay,
+        timeout=BACKPACK_OPEN_TIMEOUT,
+    ):
+        machine.log(
+            f"FAILURE: {who}'s jewel page did not open, so whether the pouch is full can't be read", logging.WARNING
+        )
+        await _close_backpack(machine, client, who)
+        return "FAILURE"
     jewel = await _jewel_space(client)
     jewel_full = jewel is not None and jewel[0] >= jewel[1]
-    machine.log(f"quicksell: jewel pouch — {'full' if jewel_full else 'not full'}", logging.DEBUG)
+    machine.log(f"quicksell: {who}'s jewel pouch — {'full' if jewel_full else 'not full'}", logging.DEBUG)
 
     # If nothing is full, return early
     if not inventory_full and not jewel_full:
-        return await _close_backpack(machine, client)
+        return await _close_backpack(machine, client, who)
 
     full_desc = " and ".join(t for t, f in [("inventory", inventory_full), ("jewel", jewel_full)] if f)
-    machine.log(f"quicksell: {full_desc} backpack full — opening quicksell UI")
+    machine.log(f"quicksell: {who}'s {full_desc} backpack full — opening quicksell UI")
     capacity = total + (jewel[1] if jewel is not None else 0)
-    return await _run_quicksell(machine, client, keep_list, sell_pets, safety_delay, capacity)
+    return await _run_quicksell(machine, client, who, keep_list, sell_pets, safety_delay, capacity)
+
+
+class _StopSale(Exception):
+    """Ends a quicksell before anything is sold.
+
+    ``reason`` completes "sold nothing: ..." in the log, or is None when the failure has
+    been logged already. ``leave`` closes the shop and the backpack, which a dialog left up
+    would stop; ``result`` is what the node returns once they are closed.
+    """
+
+    def __init__(self, reason: str | None, *, result: str = "FAILURE", leave: bool = True):
+        super().__init__(reason)
+        self.reason = reason
+        self.result = result
+        self.leave = leave
 
 
 async def _run_quicksell(
-    machine, client, keep_list: list[str], sell_pets: bool, safety_delay: float, capacity: int
+    machine, client, who: str, keep_list: list[str], sell_pets: bool, safety_delay: float, capacity: int
 ) -> str:
     """Open the quicksell UI from the jewel page and sell all unkeep-listed items."""
-    # Wait for the quicksell open button to be visible, then click it.
-    machine.log("quicksell: waiting for quicksell open button", logging.DEBUG)
-    qs_button_visible = await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, QUICKSELL_JEWEL_OPEN_PATH),
-        safety_delay,
-        POLL_INTERVAL,
-    )
-    if not qs_button_visible:
-        machine.log("FAILURE: quicksell open button did not appear", logging.WARNING)
-        return "FAILURE"
-    await node_helpers.click_by_path(client, QUICKSELL_JEWEL_OPEN_PATH)
+    try:
+        return await _sell(machine, client, who, keep_list, sell_pets, safety_delay, capacity)
+    except _StopSale as stop:
+        if stop.reason is not None:
+            if stop.result == "SUCCESS":
+                machine.log(f"quicksell: {who} sold nothing: {stop.reason}")
+            else:
+                machine.log(f"FAILURE: {who} sold nothing: {stop.reason}", logging.WARNING)
+        if not stop.leave:
+            return "FAILURE"
+        return stop.result if await _leave(machine, client, who) == "SUCCESS" else "FAILURE"
 
-    # Wait for the shop UI to appear.
-    machine.log("quicksell: waiting for shop UI (QUICKSELL_ALL_BUTTON)", logging.DEBUG)
-    appeared = await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, QUICKSELL_ALL_BUTTON_PATH),
-        safety_delay,
-        POLL_INTERVAL,
-    )
-    if not appeared:
-        machine.log("FAILURE: quicksell UI did not appear", logging.WARNING)
-        return "FAILURE"
 
-    # Wait for the "All" tab and switch to it.
-    machine.log("quicksell: waiting for All tab (QUICKSELL_ALL_TAB)", logging.DEBUG)
-    all_tab_visible = await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, QUICKSELL_ALL_TAB_PATH),
-        safety_delay,
-        POLL_INTERVAL,
-    )
-    machine.log(f"quicksell: All tab {'appeared' if all_tab_visible else 'timed out'}", logging.DEBUG)
-    await node_helpers.click_by_path(client, QUICKSELL_ALL_TAB_PATH)
+async def _sell(
+    machine, client, who: str, keep_list: list[str], sell_pets: bool, safety_delay: float, capacity: int
+) -> str:
+    """Everything from opening the shop to closing the backpack after the sale."""
+    machine.log(f"quicksell: opening {who}'s quicksell window", logging.DEBUG)
+    if not await click_until_shown(
+        client,
+        QUICKSELL_JEWEL_OPEN_PATH,
+        lambda: _shop_open(client),
+        interval=safety_delay,
+        timeout=SHOP_OPEN_TIMEOUT,
+    ):
+        raise _StopSale("the quicksell window did not open")
 
-    # Wait for the "Select All" button and click it.
-    machine.log("quicksell: waiting for Select All button (QUICKSELL_ALL_BUTTON)", logging.DEBUG)
-    select_all_visible = await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, QUICKSELL_ALL_BUTTON_PATH),
-        safety_delay,
-        POLL_INTERVAL,
-    )
-    machine.log(f"quicksell: Select All button {'appeared' if select_all_visible else 'timed out'}", logging.DEBUG)
-    await node_helpers.click_by_path(client, QUICKSELL_ALL_BUTTON_PATH)
-    await asyncio.sleep(POLL_INTERVAL)
-
-    # Answer "include Crowns Items?" if it comes up after selecting all items. Always yes, so
-    # every item is checked before the keep_list page loop.
-    machine.log("quicksell: waiting for the Crowns items question (optional)", logging.DEBUG)
-    outcome = await _answer_dialogs(
-        machine, client, done=_never, timeout=safety_delay, stop_after=dialog_captions.QUICKSELL_INCLUDE_CROWNS
-    )
-    if outcome is _Dialogs.STUCK:
-        return "FAILURE"
-    if outcome is _Dialogs.TIMED_OUT:
-        machine.log("quicksell: no Crowns items question, skipping", logging.DEBUG)
-
-    # If pets should not be sold, switch to the Pet tab and click "All" to deselect them all.
-    # This avoids the post-sell pets confirmation dialog, which would cancel the entire sale
-    # if answered with No. After deselecting, switch back to All so the page loop sees everything.
+    first_page = await _show_all_tab(machine, client, who, safety_delay)
+    await _select_all(machine, client, first_page, safety_delay)
     if not sell_pets:
-        machine.log("quicksell: deselecting pets via Pet tab", logging.DEBUG)
-        await node_helpers.click_by_path(client, QUICKSELL_PET_TAB_PATH)
-        await asyncio.sleep(POLL_INTERVAL)
-        await node_helpers.click_by_path(client, QUICKSELL_ALL_BUTTON_PATH)
-        await asyncio.sleep(POLL_INTERVAL)
-        await node_helpers.click_by_path(client, QUICKSELL_ALL_TAB_PATH)
-        await asyncio.sleep(POLL_INTERVAL)
+        await _deselect_pets(machine, client, who, first_page, safety_delay)
 
     # Page through items and uncheck any that match the keep_list.
-    await _process_quicksell_pages(machine, client, keep_list, _max_pages(capacity))
-
-    # Wait for the sell button to be ready and click it.
-    machine.log("quicksell: waiting for sell button (QUICKSELL_SELL_BUTTON)", logging.DEBUG)
-    sell_button_visible = await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, QUICKSELL_SELL_BUTTON_PATH),
-        safety_delay,
-        POLL_INTERVAL,
+    unchecked = await _process_quicksell_pages(
+        machine, client, keep_list, _max_pages(capacity), safety_delay, first_page
     )
-    machine.log(f"quicksell: sell button {'appeared' if sell_button_visible else 'timed out'}", logging.DEBUG)
 
-    # If the sell button is grayed out, all items matched the keep list — nothing to sell.
     if not await node_helpers.is_enabled_by_path(client, QUICKSELL_SELL_BUTTON_PATH):
-        machine.log("quicksell: all items matched keep list — closing shop and backpack")
-        # Until the shop is gone the backpack's close button is behind it, so its clicks
-        # would land on the shop.
-        if not await node_helpers.click_until_gone(
-            client,
-            QUICKSELL_CLOSE_BUTTON_PATH,
-            is_open=lambda: node_helpers.is_visible_by_path(client, QUICKSELL_SHOP_PATH),
-        ):
-            machine.log("FAILURE: the quicksell window did not close", logging.WARNING)
-            return "FAILURE"
-        return await _close_backpack(machine, client)
+        # Sell was enabled once everything was selected, so only the keep list's unchecks can
+        # have grayed it. With none, a click went astray, and saying "all kept" would hide it.
+        if unchecked:
+            raise _StopSale("the keep list keeps everything listed", result="SUCCESS")
+        raise _StopSale("nothing was left selected, though the keep list unchecked nothing")
 
-    await node_helpers.click_by_path(client, QUICKSELL_SELL_BUTTON_PATH)
-
-    # Wait for and confirm the sell dialog.
-    machine.log("quicksell: waiting for sell confirmation dialog", logging.DEBUG)
-    confirmed = await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, QUICKSELL_CONFIRM_SELL_PATH),
-        safety_delay,
-        POLL_INTERVAL,
-    )
-    if not confirmed:
-        machine.log("FAILURE: sell confirmation dialog did not appear", logging.WARNING)
-        return "FAILURE"
-    await node_helpers.click_by_path(client, QUICKSELL_CONFIRM_SELL_PATH)
+    # Read before the click as well as after it: a confirmation already reading open would
+    # send no click at all, and the Sell clicked below would then land on whatever is there.
+    if await _confirmation_open(client):
+        raise _StopSale("the sale's confirmation read as open before Sell was clicked")
+    if not await click_until_shown(
+        client,
+        QUICKSELL_SELL_BUTTON_PATH,
+        lambda: _confirmation_open(client),
+        interval=safety_delay,
+        timeout=TRIGGER_TIMEOUT,
+    ):
+        raise _StopSale("the sale's confirmation did not come up")
+    if not await click_until_shown(
+        client,
+        QUICKSELL_CONFIRM_SELL_PATH,
+        lambda: _confirmation_answered(client),
+        interval=safety_delay,
+        timeout=QUICKSELL_COMPLETE_TIMEOUT,
+    ):
+        raise _StopSale("the sale's confirmation would not take its click")
 
     # Answer the questions the sale raises (Crowns items, pets, the gold limit) until the
     # backpack is back. QUICKSELL_COMPLETE_TIMEOUT rather than safety_delay: selling a full
     # backpack is a server-side transaction that can lag well past it on a successful sale.
     machine.log("quicksell: waiting for the sale to finish", logging.DEBUG)
     outcome = await _answer_dialogs(
-        machine, client, done=lambda: _backpack_is_back(client), timeout=QUICKSELL_COMPLETE_TIMEOUT
+        machine,
+        client,
+        done=lambda: _backpack_is_back(client),
+        timeout=QUICKSELL_COMPLETE_TIMEOUT,
+        decline=frozenset() if sell_pets else _PET_QUESTIONS,
     )
     if outcome is _Dialogs.STUCK:
         return "FAILURE"
+    if outcome is _Dialogs.DECLINED:
+        # Pets were deselected on the Pet tab with one click, whose effect can't be read; the
+        # game's own question is what shows it was lost, and No cancels the whole sale.
+        raise _StopSale("a pet was still in the sale with Sell Pets off, so the sale was declined")
     if outcome is _Dialogs.TIMED_OUT:
         machine.log(
-            f"FAILURE: the backpack did not come back within {QUICKSELL_COMPLETE_TIMEOUT:.0f}s of the sale",
+            f"FAILURE: {who}'s backpack did not come back within {QUICKSELL_COMPLETE_TIMEOUT:.0f}s of the sale",
             logging.WARNING,
         )
         return "FAILURE"
-    if await _close_backpack(machine, client) == "FAILURE":
+    if await _close_backpack(machine, client, who) == "FAILURE":
         return "FAILURE"
-    machine.log("quicksell: sell complete")
+    machine.log(f"quicksell: {who}'s sell complete")
     return "SUCCESS"
+
+
+async def _shop_open(client) -> bool:
+    """The quicksell window shows, read from the window itself."""
+    return await node_helpers.is_visible_by_path(client, QUICKSELL_SHOP_PATH)
+
+
+async def _confirmation_open(client) -> bool:
+    """The sale's confirmation window shows, read from the window rather than its button."""
+    return await node_helpers.is_visible_by_path(client, _CONFIRM_WINDOW_PATH)
+
+
+async def _confirmation_answered(client) -> bool:
+    """The confirmation's Sell has landed: the window went, a question came, or the sale is over."""
+    return (
+        not await _confirmation_open(client)
+        or await node_helpers.modal_showing(client)
+        or await _backpack_is_back(client)
+    )
+
+
+async def _something_selected(client) -> bool:
+    """Something in the list is checked to sell: Sell is grayed while nothing is."""
+    return await node_helpers.is_enabled_by_path(client, QUICKSELL_SELL_BUTTON_PATH)
+
+
+async def _nothing_selected(client) -> bool:
+    return not await _something_selected(client)
+
+
+async def _page_titles(client) -> list[str]:
+    """The titles of the page of the list that shows, '' for an empty row."""
+    return [
+        await node_helpers.get_text_by_path(client, quicksell_item_title_path(row)) for row in range(_ROWS_PER_PAGE)
+    ]
+
+
+async def _settled_titles(client, interval: float) -> list[str]:
+    """The page's titles once two reads a poll apart agree, or the last read after ``interval``.
+
+    A page read while the game redraws the list can mix two pages' rows.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + interval
+    titles = await _page_titles(client)
+    while True:
+        await asyncio.sleep(POLL_INTERVAL)
+        again = await _page_titles(client)
+        if again == titles or loop.time() >= deadline:
+            return again
+        titles = again
+
+
+async def _list_differs(client, titles: list[str]) -> bool:
+    return await _page_titles(client) != titles
+
+
+async def _list_is(client, titles: list[str]) -> bool:
+    return await _page_titles(client) == titles
+
+
+async def _listed(client) -> bool:
+    return any(await _page_titles(client))
+
+
+async def _show_all_tab(machine, client, who: str, interval: float) -> list[str]:
+    """Show the All tab, and return its first page's titles.
+
+    Nothing in the window says which tab shows, only the list it shows. A click that
+    changes the list has landed. One that doesn't may have found All showing already, so a
+    tab click is not repeated until a change that may never come: it is sent
+    ``_ALL_TAB_CLICKS`` times, Safety Delay apart, while the list stays as it was. A tab
+    click is safe to repeat, and one landing late changes the list, which the steps after
+    this compare against what is returned here.
+    """
+    before = await _page_titles(client)
+    for _ in range(_ALL_TAB_CLICKS):
+        await node_helpers.click_by_path(client, QUICKSELL_ALL_TAB_PATH)
+        if await node_helpers.poll_until(lambda: _list_differs(client, before), interval, POLL_INTERVAL):
+            break
+    else:
+        machine.log(
+            f"quicksell: {who}'s list did not change on the All tab's click; taking All as showing already",
+            logging.DEBUG,
+        )
+    titles = await _settled_titles(client, interval)
+    if not any(titles):
+        # An empty list may be another tab still showing after a lost click on All, so All is
+        # clicked until something is listed before the list is taken as empty.
+        if not await click_until_shown(
+            client, QUICKSELL_ALL_TAB_PATH, lambda: _listed(client), interval=interval, timeout=TRIGGER_TIMEOUT
+        ):
+            raise _StopSale(
+                "the quicksell window lists nothing; what fills the bags is locked or can't be quicksold",
+                result="SUCCESS",
+            )
+        titles = await _settled_titles(client, interval)
+    return titles
+
+
+async def _select_all(machine, client, first_page: list[str], interval: float) -> None:
+    """Check every item on the All tab with Select All, answering the Crowns question it may raise.
+
+    Select All is a toggle: on a tab where everything is checked it clears them all. Sell is
+    grayed while nothing is checked, so Select All is clicked only while Sell reads grayed,
+    and Sell going enabled is how a click is seen to land. Sell must read grayed before the
+    first click: if something were checked already, no click would go out, and the page
+    loop's unchecks would land on items that were never checked, checking them to sell.
+    """
+    if not await node_helpers.poll_until(lambda: _nothing_selected(client), interval, POLL_INTERVAL):
+        raise _StopSale("Sell read as enabled before anything was selected")
+    if not await click_until_shown(
+        client,
+        QUICKSELL_ALL_BUTTON_PATH,
+        lambda: _selected_or_asked(client),
+        interval=interval,
+        timeout=TRIGGER_TIMEOUT,
+    ):
+        raise _StopSale("Select All selected nothing")
+
+    # Answer "include Crowns Items?" if it comes up after selecting all items. Always yes, so
+    # every item is checked before the keep_list page loop.
+    machine.log("quicksell: waiting for the Crowns items question (optional)", logging.DEBUG)
+    outcome = await _answer_dialogs(
+        machine, client, done=_never, timeout=interval, stop_after=dialog_captions.QUICKSELL_INCLUDE_CROWNS
+    )
+    if outcome is _Dialogs.STUCK:
+        raise _StopSale(None, leave=False)
+    if outcome is _Dialogs.TIMED_OUT:
+        machine.log("quicksell: no Crowns items question, skipping", logging.DEBUG)
+
+    if not await node_helpers.poll_until(lambda: _something_selected(client), interval, POLL_INTERVAL):
+        raise _StopSale("nothing was selected after Select All")
+    if await _settled_titles(client, interval) != first_page:
+        raise _StopSale("the list changed while everything was being selected")
+
+
+async def _selected_or_asked(client) -> bool:
+    """Select All has landed: something is checked, or the Crowns question it raises is up."""
+    return await _something_selected(client) or await node_helpers.modal_showing(client)
+
+
+async def _deselect_pets(machine, client, who: str, first_page: list[str], interval: float) -> None:
+    """Uncheck every pet from the Pet tab, then show the All tab again.
+
+    This avoids the post-sell pets confirmation dialog, which would cancel the entire sale
+    if answered with No. Each tab is clicked until its list shows: the Pet tab's differs
+    from the All tab's first page, and the All tab's comes back as it was. Select All on
+    the Pet tab is a toggle whose effect can't be read, so it is sent once, and Safety Delay
+    is waited out on the Pet tab, so a slow click lands there rather than on the All tab,
+    where it would clear everything. One that is lost leaves pets checked, which the sale's
+    own question about pets shows, and that is declined.
+    """
+    machine.log(f"quicksell: deselecting {who}'s pets via the Pet tab", logging.DEBUG)
+    if not await click_until_shown(
+        client,
+        QUICKSELL_PET_TAB_PATH,
+        lambda: _list_differs(client, first_page),
+        interval=interval,
+        timeout=TRIGGER_TIMEOUT,
+    ):
+        raise _StopSale("the Pet tab did not show, so pets could not be kept")
+    if any(await _settled_titles(client, interval)):
+        if not await node_helpers.click_by_path(client, QUICKSELL_ALL_BUTTON_PATH):
+            raise _StopSale("Select All could not be clicked on the Pet tab, so pets could not be kept")
+        await asyncio.sleep(interval)
+    if not await click_until_shown(
+        client,
+        QUICKSELL_ALL_TAB_PATH,
+        lambda: _list_is(client, first_page),
+        interval=interval,
+        timeout=TRIGGER_TIMEOUT,
+    ):
+        raise _StopSale("the All tab did not show again after pets were deselected")
+    if await _nothing_selected(client):
+        raise _StopSale("nothing was left selected once pets were deselected")
 
 
 class _Dialogs(enum.Enum):
@@ -833,11 +1055,15 @@ class _Dialogs(enum.Enum):
     DONE = enum.auto()  # done() held with no dialog up, or stop_after was answered
     TIMED_OUT = enum.auto()  # the timeout passed first
     STUCK = enum.auto()  # a dialog would not go, or more came than any sale raises; logged
+    DECLINED = enum.auto()  # a question in `decline` came up and was answered No
 
 
 # More than a sale raises (Crowns items, pets and the gold limit, plus the odd stray box),
 # so reaching it means something keeps putting dialogs up.
 _MAX_DIALOGS = 10
+
+#: The sale's questions about pets, declined when Sell Pets is off.
+_PET_QUESTIONS = frozenset({dialog_captions.SELL_PET, dialog_captions.SELL_PETS})
 
 
 async def _never() -> bool:
@@ -854,13 +1080,16 @@ async def _backpack_is_back(client) -> bool:
     return await node_helpers.is_visible_by_path(client, BACKPACK_CLOSE_BUTTON_PATH)
 
 
-async def _answer_dialogs(machine, client, *, done, timeout: float, stop_after: str | None = None) -> _Dialogs:
+async def _answer_dialogs(
+    machine, client, *, done, timeout: float, stop_after: str | None = None, decline: frozenset[str] = frozenset()
+) -> _Dialogs:
     """Answer each dialog as it comes up, until done() holds with none showing.
 
     A fixed count of dialogs is what this replaced: a sale raised exactly as many as it
     allowed for, so one more, or one dropped click, left a dialog up. ``done`` is read only
     while no dialog shows, since a dialog covers whatever it would read. ``stop_after`` ends
-    the wait as soon as that dialog has been answered.
+    the wait as soon as that dialog has been answered. A dialog in ``decline`` is answered
+    No, which ends the wait.
     """
     loop = asyncio.get_event_loop()
     deadline = loop.time() + timeout
@@ -870,10 +1099,12 @@ async def _answer_dialogs(machine, client, *, done, timeout: float, stop_after: 
             if answered >= _MAX_DIALOGS:
                 machine.log(f"FAILURE: more than {_MAX_DIALOGS} dialogs came up during the quicksell", logging.WARNING)
                 return _Dialogs.STUCK
-            answer = await _answer_dialog(machine, client)
+            answer = await _answer_dialog(machine, client, decline)
             if not answer.closed:
                 return _Dialogs.STUCK
             answered += 1
+            if answer.key in decline:
+                return _Dialogs.DECLINED
             if stop_after is not None and answer.key == stop_after:
                 return _Dialogs.DONE
             continue
@@ -889,19 +1120,24 @@ class _Answer(NamedTuple):
     closed: bool
 
 
-async def _answer_dialog(machine, client) -> _Answer:
+async def _answer_dialog(machine, client, decline: frozenset[str] = frozenset()) -> _Answer:
     """Answer the dialog showing, clicking until it has gone.
 
-    A sale's own question is confirmed: No on any of them cancels the whole sale. Anything
-    else, such as an invitation that arrived mid-sale, is cancelled the way clear_modals
-    backs out of a dialog, and the sale goes on. A disconnect is left for the health
-    monitor. Logged by key, never by caption, which can carry a wizard's name.
+    A sale's own question is confirmed: No on any of them cancels the whole sale. One in
+    ``decline`` is answered No, on its right button, to cancel the sale. Anything else, such
+    as an invitation that arrived mid-sale, is cancelled the way clear_modals backs out of
+    a dialog, and the sale goes on. A disconnect is left for the health monitor. Logged by
+    key, never by caption, which can carry a wizard's name.
     """
     key = await node_helpers.identify_modal(client)
     if key in dialog_captions.DISCONNECTS:
         machine.log(f"FAILURE: the client was disconnected ({dialog_captions.describe(key)})", logging.WARNING)
         return _Answer(key, closed=False)
-    if key in dialog_captions.QUICKSELL_QUESTIONS:
+    if key in decline:
+        # No, and nothing else: a lone center button there would be Yes.
+        machine.log(f"quicksell: declining {dialog_captions.describe(key)}", logging.DEBUG)
+        button = MESSAGE_BOX_RIGHT if await node_helpers.is_visible_by_path(client, MESSAGE_BOX_RIGHT) else None
+    elif key in dialog_captions.QUICKSELL_QUESTIONS:
         machine.log(f"quicksell: confirming {dialog_captions.describe(key)}", logging.DEBUG)
         button = MESSAGE_BOX_CENTER
     else:
@@ -927,35 +1163,60 @@ def _max_pages(capacity: int) -> int:
     return math.ceil(max(capacity, 0) / _ROWS_PER_PAGE) + _PAGE_MARGIN
 
 
-async def _process_quicksell_pages(machine, client, keep_list: list[str], max_pages: int) -> None:
+async def _process_quicksell_pages(
+    machine, client, keep_list: list[str], max_pages: int, interval: float, first_page: list[str]
+) -> int:
     """Page through the quicksell UI and uncheck items that match any keep_list keyword.
 
+    Returns how many rows it unchecked. Raises _StopSale, with nothing sold, wherever the
+    walk can't be trusted.
+
+    A checkbox is a toggle whose state can't be read, so each kept row is clicked once, and
+    the one thing that must never happen is a page's rows clicked twice: the second click
+    checks the kept item again, and it is sold (#247). So a page is processed only once the
+    list is seen to change after the next-page click. A page with kept rows whose next page
+    can't be seen ends the sale: the click was lost or slow, or the next page lists the
+    same items, and either clicking again (which could skip a page of kept items) or
+    processing the page again would sell them. A page with no kept rows is safe either way,
+    so its next page is clicked again, Safety Delay apart, by walking it once more: any
+    page skipped that way listed the same items, none of them kept. Every page's titles are
+    read again after its clicks, so a late tab or page change ends the sale too.
+
     Walks at most ``max_pages`` pages, so an arrow that reads enabled but never advances
-    cannot keep it going for good (#247).
+    cannot keep it going for good, and stops there with nothing sold rather than selling
+    the kept items on the pages it did not reach.
     """
-    pages = 0
+    titles = await _settled_titles(client, interval)
+    if titles != first_page:
+        raise _StopSale("the list changed before its keep-list items were unchecked")
+    pages = unchecked = 0
     while True:
-        for row in range(_ROWS_PER_PAGE):
-            text = await node_helpers.get_text_by_path(client, quicksell_item_title_path(row))
-            if not text:
-                continue
-            if matching_keyword(text, keep_list) is not None:
-                # Uncheck this item so it is not sold.
-                await node_helpers.click_by_path(client, quicksell_item_checkbox_path(row))
+        rows = [row for row, text in enumerate(titles) if text and matching_keyword(text, keep_list) is not None]
+        for row in rows:
+            # Uncheck this item so it is not sold.
+            if not await node_helpers.click_by_path(client, quicksell_item_checkbox_path(row)):
+                raise _StopSale(f"row {row + 1}'s checkbox could not be clicked, so a kept item would be sold")
+        unchecked += len(rows)
         pages += 1
+        if rows and await _page_titles(client) != titles:
+            raise _StopSale("the list changed while its keep-list items were being unchecked")
 
         # Advance to the next page if the button is enabled, else stop.
         if not await node_helpers.is_enabled_by_path(client, QUICKSELL_NEXT_PAGE_PATH):
-            return
+            return unchecked
         if pages >= max_pages:
-            machine.log(
-                f"quicksell: stopped after {pages} pages with the next-page arrow still enabled; "
-                "keep-list items on any later page will be sold",
-                logging.WARNING,
+            raise _StopSale(
+                f"stopped after {pages} pages with the next-page arrow still enabled; "
+                "keep-list items on any later page would have been sold"
             )
-            return
         await node_helpers.click_by_path(client, QUICKSELL_NEXT_PAGE_PATH)
-        await asyncio.sleep(POLL_INTERVAL)
+        turned = await node_helpers.poll_until(lambda t=titles: _list_differs(client, t), interval, POLL_INTERVAL)
+        if not turned and rows:
+            raise _StopSale(
+                f"page {pages} did not turn, or the next page lists the same items, so its keep-list "
+                "items can't be told apart"
+            )
+        titles = await _settled_titles(client, interval)
 
 
 async def _jewel_space(client) -> tuple[int, int] | None:
@@ -971,13 +1232,25 @@ async def _jewel_space(client) -> tuple[int, int] | None:
         return None
 
 
-async def _close_backpack(machine, client) -> str:
+async def _leave(machine, client, who: str) -> str:
+    """Close the quicksell window, then the backpack. "FAILURE" if either stays.
+
+    Until the shop is gone the backpack's close button is behind it, so its clicks would
+    land on the shop.
+    """
+    if not await node_helpers.click_until_gone(client, QUICKSELL_CLOSE_BUTTON_PATH, is_open=lambda: _shop_open(client)):
+        machine.log(f"FAILURE: {who}'s quicksell window did not close", logging.WARNING)
+        return "FAILURE"
+    return await _close_backpack(machine, client, who)
+
+
+async def _close_backpack(machine, client, who: str) -> str:
     """Close the backpack (``node_helpers.close_spellbook``). "FAILURE" if it never goes.
 
     Straight after a sale the game is still busy and drops a click, and the node used to
     wait out the Safety Delay for a backpack it had left open, then report success.
     """
     if not await node_helpers.close_spellbook(client):
-        machine.log("FAILURE: the backpack did not close", logging.WARNING)
+        machine.log(f"FAILURE: {who}'s backpack did not close", logging.WARNING)
         return "FAILURE"
     return "SUCCESS"

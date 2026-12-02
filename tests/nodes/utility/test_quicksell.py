@@ -1,12 +1,27 @@
 """Unit tests for the quicksell node."""
 
+import asyncio
 import logging
+import math
+from contextlib import contextmanager
+from typing import NamedTuple
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from bartleby.runtime.clients import game_keys
+from bartleby.runtime.game.key_bindings import GameAction
 from bartleby.runtime.paths import (
+    BACKPACK_PAGE_PATH,
+    JEWEL_INVENTORY_SPACE_PATH,
+    QUICKSELL_ALL_BUTTON_PATH,
+    QUICKSELL_ALL_TAB_PATH,
+    QUICKSELL_CLOSE_BUTTON_PATH,
+    QUICKSELL_CONFIRM_SELL_PATH,
     QUICKSELL_JEWEL_OPEN_PATH,
     QUICKSELL_NEXT_PAGE_PATH,
     QUICKSELL_PET_TAB_PATH,
+    QUICKSELL_SELL_BUTTON_PATH,
+    QUICKSELL_SHOP_PATH,
     quicksell_item_checkbox_path,
     quicksell_item_title_path,
 )
@@ -16,10 +31,10 @@ from bartlebot.bot.schema import BotConfig, BotOptionModel
 from bartlebot.nodes import node_helpers
 from bartlebot.settings_manager import SettingsManager
 from tests.conftest import FakeClient, FakeMachine
-from tests.node_helper_patches import patch_helper
+from tests.node_helper_patches import patch_helper, set_helper
 
 
-def _machine(**options) -> FakeMachine:
+def _machine(safety_delay: float | None = None, **options) -> FakeMachine:
     """A FakeMachine answering quicksell's options by their user-facing names.
 
     Quicksell reads bot options rather than params now, so a test says what the
@@ -36,255 +51,23 @@ def _machine(**options) -> FakeMachine:
             answers[qs.OPTION_ENABLED] = value
         else:
             answers[qs.SELL_FLAG_OPTIONS[key]] = value
+    if safety_delay is not None:
+        answers["Safety Delay"] = safety_delay
     return FakeMachine(options=answers)
 
 
-def _make_patchers(
-    *,
-    poll_until_returns=True,
-    is_enabled_by_path_returns=False,
-    get_window_text_returns="",
-    is_jewel_full_returns=False,
-):
-    """Return a dict of patch context managers for the common quicksell dependencies."""
-    return {
-        "poll_until": patch_helper("poll_until", new_callable=AsyncMock, return_value=poll_until_returns),
-        "click_by_path": patch_helper("click_by_path", new_callable=AsyncMock, return_value=True),
-        "is_enabled": patch_helper(
-            "is_enabled_by_path", new_callable=AsyncMock, return_value=is_enabled_by_path_returns
-        ),
-        "get_text": patch_helper("get_text_by_path", new_callable=AsyncMock, return_value=get_window_text_returns),
-        "jewel_full": patch.object(
-            qs, "_jewel_space", new_callable=AsyncMock, return_value=(100, 100) if is_jewel_full_returns else (0, 100)
-        ),
-        "poll_interval": patch.object(qs, "POLL_INTERVAL", 0),
-    }
-
-
-async def test_returns_success_when_neither_backpack_full():
-    """Both backpacks have space → no quicksell UI opened, returns SUCCESS."""
-    client = FakeClient()
-    client.backpack_space.return_value = (50, 100)
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with (
-        p["poll_until"],
-        p["click_by_path"] as mock_click,
-        p["is_enabled"],
-        p["get_text"],
-        p["jewel_full"],
-        p["poll_interval"],
-    ):
-        result = await qs.run(_machine(), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert QUICKSELL_JEWEL_OPEN_PATH not in clicked_paths
-
-
-async def test_quicksells_when_main_backpack_full():
-    """Main backpack full, jewel not full → quicksell UI opened via jewel path."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with (
-        p["poll_until"],
-        p["click_by_path"] as mock_click,
-        p["is_enabled"],
-        p["get_text"],
-        p["jewel_full"],
-        p["poll_interval"],
-    ):
-        result = await qs.run(_machine(), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert QUICKSELL_JEWEL_OPEN_PATH in clicked_paths
-
-
-async def test_quicksells_when_jewel_full():
-    """Main not full, jewel full → quicksell UI opened via jewel path."""
-    client = FakeClient()
-    client.backpack_space.return_value = (50, 100)
-
-    p = _make_patchers(is_jewel_full_returns=True)
-    with (
-        p["poll_until"],
-        p["click_by_path"] as mock_click,
-        p["is_enabled"],
-        p["get_text"],
-        p["jewel_full"],
-        p["poll_interval"],
-    ):
-        result = await qs.run(_machine(), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert QUICKSELL_JEWEL_OPEN_PATH in clicked_paths
-
-
-async def test_skips_quicksell_when_not_full():
-    """Neither backpack full → quicksell UI never opened."""
-    client = FakeClient()
-    client.backpack_space.return_value = (0, 100)
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with (
-        p["poll_until"],
-        p["click_by_path"] as mock_click,
-        p["is_enabled"],
-        p["get_text"],
-        p["jewel_full"],
-        p["poll_interval"],
-    ):
-        result = await qs.run(_machine(), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert QUICKSELL_JEWEL_OPEN_PATH not in clicked_paths
-
-
-async def test_quicksells_once_when_both_full():
-    """Both backpacks full → quicksell UI opened exactly once via jewel path."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    p = _make_patchers(is_jewel_full_returns=True)
-    with (
-        p["poll_until"],
-        p["click_by_path"] as mock_click,
-        p["is_enabled"],
-        p["get_text"],
-        p["jewel_full"],
-        p["poll_interval"],
-    ):
-        result = await qs.run(_machine(), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    jewel_open_clicks = [p for p in clicked_paths if p == QUICKSELL_JEWEL_OPEN_PATH]
-    assert len(jewel_open_clicks) == 1
-
-
-async def test_keeps_items_matching_keyword():
-    """Row 0 contains 'Rare Hat' and keep_list=['hat'] → row 0 checkbox is clicked to uncheck."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    def _text_for_path(client_arg, path):
-        if path == quicksell_item_title_path(0):
-            return "Rare Hat"
-        return ""
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"] as mock_click, p["is_enabled"], p["jewel_full"], p["poll_interval"]:
-        with patch_helper("get_text_by_path", side_effect=_text_for_path, new_callable=AsyncMock):
-            result = await qs.run(_machine(keep_list=["hat"]), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert quicksell_item_checkbox_path(0) in clicked_paths
-
-
-async def test_a_ticked_item_spares_only_itself():
-    """keep_list=['=Couch Potatoes'] unchecks that row and leaves Red Couch Potatoes to be sold."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    def _text_for_path(client_arg, path):
-        if path == quicksell_item_title_path(0):
-            return "Red Couch Potatoes"
-        if path == quicksell_item_title_path(1):
-            return "<center>Couch Potatoes"
-        return ""
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"] as mock_click, p["is_enabled"], p["jewel_full"], p["poll_interval"]:
-        with patch_helper("get_text_by_path", side_effect=_text_for_path, new_callable=AsyncMock):
-            result = await qs.run(_machine(keep_list=["=Couch Potatoes"]), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert quicksell_item_checkbox_path(1) in clicked_paths
-    assert quicksell_item_checkbox_path(0) not in clicked_paths
-
-
-async def test_case_insensitive_keep_match():
-    """keep_list=['STAFF'] matches 'Firebrand Staff' (case-insensitive) → checkbox unchecked."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    def _text_for_path(client_arg, path):
-        if path == quicksell_item_title_path(3):
-            return "Firebrand Staff"
-        return ""
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"] as mock_click, p["is_enabled"], p["jewel_full"], p["poll_interval"]:
-        with patch_helper("get_text_by_path", side_effect=_text_for_path, new_callable=AsyncMock):
-            result = await qs.run(_machine(keep_list=["STAFF"]), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert quicksell_item_checkbox_path(3) in clicked_paths
-
-
-async def test_non_matching_items_not_unchecked():
-    """Item name does not match any keyword → checkbox is NOT clicked."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    def _text_for_path(client_arg, path):
-        if path == quicksell_item_title_path(0):
-            return "Common Boots"
-        return ""
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"] as mock_click, p["is_enabled"], p["jewel_full"], p["poll_interval"]:
-        with patch_helper("get_text_by_path", side_effect=_text_for_path, new_callable=AsyncMock):
-            result = await qs.run(_machine(keep_list=["hat"]), [client], {})
-
-    assert result == "SUCCESS"
-    clicked_paths = [c.args[1] for c in mock_click.call_args_list]
-    assert quicksell_item_checkbox_path(0) not in clicked_paths
-
-
-async def test_iterates_multiple_pages():
-    """Next-page button enabled first time, disabled second → advances exactly one page."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    # is_enabled_by_path calls: next-page True (advance), next-page False (stop), sell-button False (grayed).
-    with p["poll_until"], p["click_by_path"] as mock_click, p["get_text"], p["jewel_full"], p["poll_interval"]:
-        with patch_helper("is_enabled_by_path", new_callable=AsyncMock, side_effect=[True, False, False]):
-            result = await qs.run(_machine(), [client], {})
-
-    assert result == "SUCCESS"
-    next_page_clicks = [c for c in mock_click.call_args_list if c.args[1] == QUICKSELL_NEXT_PAGE_PATH]
-    assert len(next_page_clicks) == 1
-
-
-async def test_returns_failure_when_quicksell_ui_never_opens():
-    """poll_until returns False (shop UI never appeared) → FAILURE."""
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-
-    p = _make_patchers(poll_until_returns=False, is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["jewel_full"], p["poll_interval"]:
-        result = await qs.run(_machine(), [client], {})
-
-    assert result == "FAILURE"
-
-
-# ---------------------------------------------------------------------------
-# The sale itself
-#
-# The tests above either find nothing full or stop at a grayed Sell button. These drive
-# the UI the rest of the way, against a screen whose clicks change what is showing, so
-# the real poll_until waits run rather than a patched answer that ignores the order.
-# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _fast(monkeypatch):
+    """Every ceiling and poll short, so a test that gives up does so in a fraction of a second."""
+    set_helper(monkeypatch, "POLL_INTERVAL", 0.001)
+    set_helper(monkeypatch, "WINDOW_CLOSE_RETRY_INTERVAL", 0.01)
+    set_helper(monkeypatch, "WINDOW_CLOSE_CONFIRM_INTERVAL", 0.001)
+    set_helper(monkeypatch, "WINDOW_CLOSE_TIMEOUT", 0.3)
+    monkeypatch.setattr(qs, "POLL_INTERVAL", 0.001)
+    monkeypatch.setattr(qs, "BACKPACK_OPEN_TIMEOUT", 0.3)
+    monkeypatch.setattr(qs, "SHOP_OPEN_TIMEOUT", 0.3)
+    monkeypatch.setattr(qs, "TRIGGER_TIMEOUT", 0.3)
+    monkeypatch.setattr(qs, "QUICKSELL_COMPLETE_TIMEOUT", 0.5)
 
 
 # The captions a real sale showed, as the client read them.
@@ -299,276 +82,298 @@ _INCLUDE_CROWNS = "Would you like to include Crowns Items in the selected items?
 _STRANGER = "<center>Someone has invited you to be their friend.</center>"
 
 
-class _SellScreen:
-    """The quicksell window from Select All onwards, as the node can see it.
+class _Item(NamedTuple):
+    name: str
+    kind: str = "other"  # "pet" and "jewel" have tabs of their own
 
-    Dialogs are read by caption, as the node reads them. `dialogs` come up after the sale
-    is confirmed, one at a time; `dropped` says how many clicks on each path the game
-    loses before one lands. The backpack's close button is hidden while the shop is up.
+
+def _items(*names: str, kind: str = "other") -> list[_Item]:
+    return [_Item(name, kind) for name in names]
+
+
+class _Game:
+    """One client's spellbook and quicksell window, as the node can see and drive them.
+
+    The keys and clicks change what shows, as in the game: B and Y are toggles, Select All
+    clears a tab whose items are all checked and checks them all otherwise, a checkbox
+    toggles its row, the arrow turns a page. Sell is enabled while anything is checked. The
+    shop opens on the jewel tab unless ``opens_on`` says otherwise.
+
+    ``dropped`` maps a path (or a GameAction) to how many of its sends the game loses before
+    one lands; ``slow`` to how many seconds a landed one takes to show. ``sold`` is what the
+    sale sold, None until one has finished.
     """
 
     def __init__(
         self,
+        items: list[_Item] = (),
         *,
-        confirm_appears: bool = True,
+        inventory: tuple[int, int] = (100, 100),
+        jewels: tuple[int, int] | None = (0, 100),
+        opens_on: str = "jewel",
         dialogs: tuple[str, ...] = (),
         include_crowns_question: bool = False,
-        keep_everything: bool = False,
+        confirm_appears: bool = True,
         dropped: dict | None = None,
+        slow: dict | None = None,
     ):
-        self.confirm_appears = confirm_appears
+        self.client = FakeClient()
+        self.client.backpack_space.return_value = inventory
+        self.items = list(items) or _items("Common Boots")
+        self.jewels = jewels
+        self.opens_on = opens_on
         self.pending_dialogs = list(dialogs)
         self.include_crowns_question = include_crowns_question
-        self.keep_everything = keep_everything
-        self.dropped = dict(dropped or {})
-        self.dialogs: list[str] = []
-        self.shop_open = True
-        self.sold = False
-        self.backpack_open = True
-        self.clicks: list[list[str]] = []
+        self.confirm_appears = confirm_appears
+        self.dropped = {self._key(k): v for k, v in (dropped or {}).items()}
+        self.slow = {self._key(k): v for k, v in (slow or {}).items()}
 
-    async def _is_visible(self, _client, path):
+        self.spellbook_open = False
+        self.page: str | None = None
+        self.shop_open = False
+        self.tab = opens_on
+        self.page_no = 0
+        self.checked: set[int] = set()
+        self.confirm_open = False
+        self.selling = False
+        self.dialogs: list[str] = []
+        self.sold: list[str] | None = None
+        self.sends: list = []  # every click's path and every key's action, in order
+
+    @staticmethod
+    def _key(what):
+        return what if isinstance(what, GameAction) else tuple(what)
+
+    # -- what the node reads ------------------------------------------------------------
+
+    def _listed(self, tab: str | None = None) -> list[int]:
+        tab = tab or self.tab
+        # A locked item is not listed at all.
+        return [i for i, item in enumerate(self.items) if item.kind != "locked" and (tab == "all" or item.kind == tab)]
+
+    def _pages(self) -> int:
+        return max(1, math.ceil(len(self._listed()) / qs._ROWS_PER_PAGE))
+
+    def _rows(self) -> list[int]:
+        start = self.page_no * qs._ROWS_PER_PAGE
+        return self._listed()[start : start + qs._ROWS_PER_PAGE]
+
+    def visible(self, path) -> bool:
+        if path == node_helpers.DECK_CONFIGURATION_PATH:
+            return self.spellbook_open
+        if path == BACKPACK_PAGE_PATH:
+            return self.page == "inventory"
+        if path == qs._JEWEL_PAGE_PATH:
+            return self.page == "jewel"
+        if path == QUICKSELL_SHOP_PATH:
+            return self.shop_open
+        if path == qs._CONFIRM_WINDOW_PATH:
+            return self.confirm_open
         if path in (qs.MESSAGE_BOX_CENTER, qs.MESSAGE_BOX_RIGHT):
             return bool(self.dialogs)
         if path == qs.MESSAGE_BOX_LEFT:
             return False
-        if path == qs.QUICKSELL_CONFIRM_SELL_PATH:
-            return self.confirm_appears and qs.QUICKSELL_SELL_BUTTON_PATH in self.clicks
-        if path == qs.QUICKSELL_SHOP_PATH:
-            return self.shop_open
         if path == qs.BACKPACK_CLOSE_BUTTON_PATH:
-            return not self.shop_open
-        if path == node_helpers.DECK_CONFIGURATION_PATH:
-            return self.backpack_open
+            return self.spellbook_open and not self.shop_open
         return True
 
-    async def _is_enabled(self, _client, path):
-        # One page of items, and something on it left to sell unless everything is kept.
-        return path == qs.QUICKSELL_SELL_BUTTON_PATH and not self.keep_everything
+    def enabled(self, path) -> bool:
+        if path == QUICKSELL_SELL_BUTTON_PATH:
+            return self.shop_open and bool(self.checked)
+        if path == QUICKSELL_NEXT_PAGE_PATH:
+            return self.page_no < self._pages() - 1
+        return True
 
-    async def _text(self, _client, path):
+    def text(self, path) -> str:
         if path == node_helpers.MESSAGE_BOX_CAPTION_PATH:
             return self.dialogs[0] if self.dialogs else ""
+        if path == JEWEL_INVENTORY_SPACE_PATH:
+            return "" if self.jewels is None else f"<center>{self.jewels[0]}/{self.jewels[1]}"
+        for row in range(qs._ROWS_PER_PAGE):
+            if path == quicksell_item_title_path(row):
+                rows = self._rows()
+                return self.items[rows[row]].name if self.shop_open and row < len(rows) else ""
         return ""
 
-    def _lands(self, path) -> bool:
-        key = tuple(path)
+    # -- what the node sends --------------------------------------------------------------
+
+    def _send(self, what, effect) -> None:
+        self.sends.append(list(what) if isinstance(what, list) else what)
+        key = self._key(what)
         if self.dropped.get(key, 0) > 0:
             self.dropped[key] -= 1
-            return False
+            return
+        if self.slow.get(key):
+            asyncio.get_running_loop().call_later(self.slow[key], effect)
+        else:
+            effect()
+
+    def press(self, action) -> None:
+        page = {GameAction.BACKPACK: "inventory", GameAction.JEWELS: "jewel"}[action]
+
+        def toggle():
+            if self.spellbook_open and self.page == page:
+                self.spellbook_open = False
+            else:
+                self.spellbook_open, self.page = True, page
+
+        self._send(action, toggle)
+
+    def click(self, path) -> bool:
+        self._send(path, lambda: self._clicked(path))
         return True
 
-    async def _click(self, _client, path):
-        self.clicks.append(path)
-        if not self._lands(path):
-            return True
-        if path == qs.QUICKSELL_ALL_BUTTON_PATH and self.include_crowns_question:
-            self.include_crowns_question = False
-            self.dialogs.append(_INCLUDE_CROWNS)
-        elif path == qs.QUICKSELL_CONFIRM_SELL_PATH:
-            self.dialogs.extend(self.pending_dialogs)
-            self._finish_if_answered()
-        elif path in (qs.MESSAGE_BOX_CENTER, qs.MESSAGE_BOX_RIGHT) and self.dialogs:
+    def _clicked(self, path) -> None:
+        if path == QUICKSELL_JEWEL_OPEN_PATH:
+            if self.spellbook_open and self.page == "jewel" and not self.shop_open:
+                self.shop_open, self.tab, self.page_no = True, self.opens_on, 0
+        elif path in (QUICKSELL_ALL_TAB_PATH, QUICKSELL_PET_TAB_PATH):
+            if self.shop_open:
+                self.tab, self.page_no = ("all" if path == QUICKSELL_ALL_TAB_PATH else "pet"), 0
+        elif path == QUICKSELL_ALL_BUTTON_PATH:
+            listed = set(self._listed())
+            self.checked = self.checked - listed if listed and listed <= self.checked else self.checked | listed
+            if self.include_crowns_question:
+                self.include_crowns_question = False
+                self.dialogs.append(_INCLUDE_CROWNS)
+        elif path == QUICKSELL_NEXT_PAGE_PATH:
+            self.page_no = min(self.page_no + 1, self._pages() - 1)
+        elif path == QUICKSELL_SELL_BUTTON_PATH:
+            self.confirm_open = self.confirm_appears and bool(self.checked)
+        elif path == QUICKSELL_CONFIRM_SELL_PATH:
+            if self.confirm_open:
+                self.confirm_open, self.selling = False, True
+                pets = any(self.items[i].kind == "pet" for i in self.checked)
+                self.dialogs.extend(self.pending_dialogs + ([_PET] if pets else []))
+                self._finish_if_answered()
+        elif path == qs.MESSAGE_BOX_CENTER and self.dialogs:
             self.dialogs.pop(0)
             self._finish_if_answered()
-        elif path == qs.QUICKSELL_CLOSE_BUTTON_PATH:
-            self.shop_open = False
+        elif path == qs.MESSAGE_BOX_RIGHT and self.dialogs:
+            if self.selling and self.dialogs[0] != _STRANGER:
+                # No on any of the sale's questions cancels the whole sale.
+                self.dialogs.clear()
+                self.selling = False
+            else:
+                self.dialogs.pop(0)
+                self._finish_if_answered()
+        elif path == QUICKSELL_CLOSE_BUTTON_PATH:
+            self.shop_open = self.confirm_open = False
         elif path == qs.BACKPACK_CLOSE_BUTTON_PATH:
-            self.backpack_open = False
-        return True
+            if not self.shop_open:
+                self.spellbook_open = False
+        else:
+            for row in range(qs._ROWS_PER_PAGE):
+                if path == quicksell_item_checkbox_path(row) and row < len(self._rows()):
+                    self.checked ^= {self._rows()[row]}
 
-    def _finish_if_answered(self):
-        if qs.QUICKSELL_CONFIRM_SELL_PATH in self.clicks and not self.dialogs:
-            self.sold, self.shop_open = True, False
+    def _finish_if_answered(self) -> None:
+        if self.selling and not self.dialogs:
+            self.sold = [self.items[i].name for i in sorted(self.checked)]
+            self.selling, self.shop_open, self.checked = False, False, set()
 
-    async def sell(self, machine, *, complete_timeout: float = 1.0) -> str:
-        with (
-            patch_helper("is_visible_by_path", new=AsyncMock(side_effect=self._is_visible)),
-            patch_helper("is_enabled_by_path", new=AsyncMock(side_effect=self._is_enabled)),
-            patch_helper("click_by_path", new=AsyncMock(side_effect=self._click)),
-            patch_helper("get_text_by_path", new=AsyncMock(side_effect=self._text)),
-            patch.object(qs, "_jewel_space", new=AsyncMock(return_value=(0, 100))),
-            patch.object(qs, "POLL_INTERVAL", 0),
-            patch.object(qs, "QUICKSELL_COMPLETE_TIMEOUT", complete_timeout),
-            patch_helper("WINDOW_CLOSE_RETRY_INTERVAL", 0.01),
-            patch_helper("WINDOW_CLOSE_CONFIRM_INTERVAL", 0.001),
-            patch_helper("WINDOW_CLOSE_TIMEOUT", 0.5),
-        ):
-            return await qs.run(machine, [_full_backpack()], {})
+    # -- reading the record ---------------------------------------------------------------
 
-    def clicks_after(self, path) -> list[list[str]]:
-        return self.clicks[self.clicks.index(path) + 1 :]
+    def count(self, what) -> int:
+        what = list(what) if isinstance(what, (list, tuple)) else what
+        return sum(1 for s in self.sends if s == what)
+
+    def sends_after(self, what) -> list:
+        what = list(what) if isinstance(what, (list, tuple)) else what
+        return self.sends[self.sends.index(what) + 1 :]
+
+    async def run(self, machine=None) -> str:
+        with _playing(self):
+            return await qs.run(machine or _machine(), [self.client], {})
+
+
+@contextmanager
+def _playing(*games: _Game):
+    """Route every read, click and key press to the game whose client it is aimed at."""
+    by_client = {id(g.client): g for g in games}
+
+    def game(client) -> _Game:
+        return by_client[id(client)]
+
+    async def visible(client, path):
+        return game(client).visible(path)
+
+    async def enabled(client, path):
+        return game(client).enabled(path)
+
+    async def text(client, path):
+        return game(client).text(path)
+
+    async def click(client, path):
+        return game(client).click(path)
+
+    async def press(client, action, _seconds=0):
+        game(client).press(action)
+
+    with (
+        patch_helper("is_visible_by_path", new=AsyncMock(side_effect=visible)),
+        patch_helper("is_enabled_by_path", new=AsyncMock(side_effect=enabled)),
+        patch_helper("get_text_by_path", new=AsyncMock(side_effect=text)),
+        patch_helper("click_by_path", new=AsyncMock(side_effect=click)),
+        patch.object(game_keys, "press", new=AsyncMock(side_effect=press)),
+    ):
+        yield
 
 
 def _warned(machine, text: str) -> bool:
     return any(level == logging.WARNING and text in msg for msg, level in machine.logs)
 
 
-async def test_a_full_backpack_is_sold_and_the_backpack_closed():
-    screen = _SellScreen()
-
-    result = await screen.sell(_machine())
-
-    assert result == "SUCCESS"
-    assert screen.clicks_after(qs.QUICKSELL_SELL_BUTTON_PATH)[0] == qs.QUICKSELL_CONFIRM_SELL_PATH
-    assert screen.clicks_after(qs.QUICKSELL_CONFIRM_SELL_PATH) == [qs.BACKPACK_CLOSE_BUTTON_PATH]
+def _many(stem: str, count: int, kind: str = "other") -> list[_Item]:
+    return [_Item(f"{stem} {n}", kind) for n in range(1, count + 1)]
 
 
-async def test_a_dropped_close_click_is_sent_again_until_the_backpack_is_gone():
-    """The game drops clicks sent while it is busy after a sale; one click left the backpack open."""
-    screen = _SellScreen(dropped={tuple(qs.BACKPACK_CLOSE_BUTTON_PATH): 2})
-
-    result = await screen.sell(_machine())
-
-    assert result == "SUCCESS"
-    assert screen.clicks_after(qs.QUICKSELL_CONFIRM_SELL_PATH) == [qs.BACKPACK_CLOSE_BUTTON_PATH] * 3
-    assert not screen.backpack_open
+# ---------------------------------------------------------------------------
+# Whether to sell at all
+# ---------------------------------------------------------------------------
 
 
-async def test_a_backpack_that_stays_open_fails_the_node_and_says_so():
-    screen = _SellScreen(dropped={tuple(qs.BACKPACK_CLOSE_BUTTON_PATH): float("inf")})
-    machine = _machine()
+async def test_returns_success_when_neither_backpack_full():
+    """Both backpacks have space → no quicksell UI opened, returns SUCCESS."""
+    game = _Game(inventory=(50, 100), jewels=(0, 100))
 
-    result = await screen.sell(machine)
+    assert await game.run() == "SUCCESS"
 
-    assert result == "FAILURE"
-    assert _warned(machine, "did not close")
-
-
-async def test_every_question_the_sale_raises_is_confirmed_before_the_backpack_closes():
-    """Answering No to any of them cancels the whole sale, so each one gets the center button.
-    These three are the ones a real sale raised, which was every one the old loop allowed for."""
-    screen = _SellScreen(dialogs=(_CROWNS, _PET, _GOLD))
-
-    result = await screen.sell(_machine())
-
-    assert result == "SUCCESS"
-    assert screen.clicks_after(qs.QUICKSELL_CONFIRM_SELL_PATH) == [
-        qs.MESSAGE_BOX_CENTER,
-        qs.MESSAGE_BOX_CENTER,
-        qs.MESSAGE_BOX_CENTER,
-        qs.BACKPACK_CLOSE_BUTTON_PATH,
-    ]
+    assert game.count(QUICKSELL_JEWEL_OPEN_PATH) == 0
+    assert not game.spellbook_open
 
 
-async def test_a_dropped_answer_is_clicked_again_until_that_dialog_goes():
-    screen = _SellScreen(dialogs=(_CROWNS, _PET, _GOLD), dropped={tuple(qs.MESSAGE_BOX_CENTER): 1})
+async def test_quicksells_when_main_backpack_full():
+    game = _Game(_items("Common Boots", "Old Hat"), inventory=(100, 100), jewels=(0, 100))
 
-    result = await screen.sell(_machine())
+    assert await game.run() == "SUCCESS"
 
-    assert result == "SUCCESS"
-    assert screen.sold
-    assert screen.clicks_after(qs.QUICKSELL_CONFIRM_SELL_PATH).count(qs.MESSAGE_BOX_CENTER) == 4
-
-
-async def test_a_dialog_the_sale_did_not_raise_is_cancelled_and_the_sale_goes_on():
-    machine = _machine()
-    screen = _SellScreen(dialogs=(_CROWNS, _STRANGER, _GOLD))
-
-    result = await screen.sell(machine)
-
-    assert result == "SUCCESS"
-    assert screen.sold
-    assert screen.clicks_after(qs.QUICKSELL_CONFIRM_SELL_PATH)[:3] == [
-        qs.MESSAGE_BOX_CENTER,
-        qs.MESSAGE_BOX_RIGHT,
-        qs.MESSAGE_BOX_CENTER,
-    ]
-    # Named by what it is, never by its caption, which can carry a wizard's name.
-    assert not any("invited" in msg for msg, _level in machine.logs)
+    assert game.sold == ["Common Boots", "Old Hat"]
+    assert not game.spellbook_open
 
 
-async def test_a_dialog_that_will_not_close_fails_the_sale():
-    machine = _machine()
-    screen = _SellScreen(dialogs=(_GOLD,), dropped={tuple(qs.MESSAGE_BOX_CENTER): float("inf")})
+async def test_quicksells_when_jewel_full():
+    game = _Game(_items("Amber", kind="jewel"), inventory=(50, 100), jewels=(100, 100))
 
-    result = await screen.sell(machine)
+    assert await game.run() == "SUCCESS"
 
-    assert result == "FAILURE"
-    assert _warned(machine, "would not close")
-    assert qs.BACKPACK_CLOSE_BUTTON_PATH not in screen.clicks
+    assert game.sold == ["Amber"]
 
 
-async def test_endless_dialogs_fail_the_sale_rather_than_answer_forever():
-    machine = _machine()
-    # Alternating: the same caption twice running is one dialog answered twice, as it should be.
-    screen = _SellScreen(dialogs=(_CROWNS, _PET) * qs._MAX_DIALOGS)
+async def test_quicksells_once_when_both_full():
+    game = _Game(inventory=(100, 100), jewels=(100, 100))
 
-    result = await screen.sell(machine)
+    assert await game.run() == "SUCCESS"
 
-    assert result == "FAILURE"
-    assert _warned(machine, "dialogs came up")
+    assert game.count(QUICKSELL_JEWEL_OPEN_PATH) == 1
 
 
-async def test_a_backpack_that_never_comes_back_after_the_sale_fails():
-    machine = _machine()
-    screen = _SellScreen(dialogs=(_GOLD,))
-    screen._finish_if_answered = lambda: None  # the shop never goes
+async def test_an_unreadable_jewel_pouch_is_not_full():
+    game = _Game(inventory=(50, 100), jewels=None)
 
-    result = await screen.sell(machine, complete_timeout=0.05)
+    assert await game.run() == "SUCCESS"
 
-    assert result == "FAILURE"
-    assert _warned(machine, "did not come back")
-
-
-async def test_the_crowns_question_after_select_all_is_answered_yes():
-    screen = _SellScreen(include_crowns_question=True)
-
-    result = await screen.sell(_machine())
-
-    assert result == "SUCCESS"
-    assert screen.clicks_after(qs.QUICKSELL_ALL_BUTTON_PATH)[0] == qs.MESSAGE_BOX_CENTER
-
-
-async def test_a_sale_the_game_never_asks_to_confirm_fails():
-    screen = _SellScreen(confirm_appears=False)
-
-    result = await screen.sell(_machine())
-
-    assert result == "FAILURE"
-    assert screen.clicks[-1] == qs.QUICKSELL_SELL_BUTTON_PATH
-
-
-async def test_with_everything_kept_the_shop_is_closed_until_gone_before_the_backpack():
-    """The backpack's close button is behind the shop until the shop is gone."""
-    screen = _SellScreen(keep_everything=True, dropped={tuple(qs.QUICKSELL_CLOSE_BUTTON_PATH): 1})
-
-    result = await screen.sell(_machine())
-
-    assert result == "SUCCESS"
-    assert qs.QUICKSELL_SELL_BUTTON_PATH not in screen.clicks
-    assert screen.clicks_after(qs.QUICKSELL_ALL_BUTTON_PATH)[-3:] == [
-        qs.QUICKSELL_CLOSE_BUTTON_PATH,
-        qs.QUICKSELL_CLOSE_BUTTON_PATH,
-        qs.BACKPACK_CLOSE_BUTTON_PATH,
-    ]
-
-
-async def test_with_everything_kept_a_shop_that_will_not_close_fails():
-    machine = _machine()
-    screen = _SellScreen(keep_everything=True, dropped={tuple(qs.QUICKSELL_CLOSE_BUTTON_PATH): float("inf")})
-
-    result = await screen.sell(machine)
-
-    assert result == "FAILURE"
-    assert _warned(machine, "quicksell window did not close")
-    assert qs.BACKPACK_CLOSE_BUTTON_PATH not in screen.clicks
-
-
-async def test_handles_multiple_clients():
-    """Two clients both have full main backpacks → both are quicksold, SUCCESS."""
-    client1 = FakeClient()
-    client1.backpack_space.return_value = (100, 100)
-    client2 = FakeClient()
-    client2.backpack_space.return_value = (100, 100)
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["jewel_full"], p["poll_interval"]:
-        result = await qs.run(_machine(), [client1, client2], {})
-
-    assert result == "SUCCESS"
-    assert client1.send_key.called
-    assert client2.send_key.called
+    assert game.count(QUICKSELL_JEWEL_OPEN_PATH) == 0
 
 
 async def test_jewel_space_parses_the_pouch_text():
@@ -590,22 +395,360 @@ async def test_jewel_space_parses_the_pouch_text():
         assert await qs._jewel_space(FakeClient()) is None
 
 
-async def test_an_unreadable_jewel_pouch_is_not_full():
-    client = FakeClient()
-    client.backpack_space.return_value = (50, 100)
+async def test_handles_multiple_clients():
+    """Two clients both have full main backpacks → both are quicksold, SUCCESS."""
+    one, two = _Game(), _Game()
 
-    p = _make_patchers()
-    with p["poll_until"], p["click_by_path"] as mock_click, p["is_enabled"], p["get_text"], p["poll_interval"]:
-        with patch.object(qs, "_jewel_space", new=AsyncMock(return_value=None)):
-            result = await qs.run(_machine(), [client], {})
+    with _playing(one, two):
+        result = await qs.run(_machine(), [one.client, two.client], {})
 
     assert result == "SUCCESS"
-    assert QUICKSELL_JEWEL_OPEN_PATH not in [c.args[1] for c in mock_click.call_args_list]
+    assert one.sold == two.sold == ["Common Boots"]
 
 
 # ---------------------------------------------------------------------------
-# The page cap (#247): an arrow that reads enabled but never advances
+# B, then Y: each page confirmed before it is read
+#
+# Both keys are toggles. A press lost while the spellbook opens used to leave the jewel
+# pouch unread, which counts as not full, so a full pouch went unsold.
 # ---------------------------------------------------------------------------
+
+
+async def test_a_dropped_jewel_key_is_pressed_again_and_the_full_pouch_is_sold():
+    game = _Game(_items("Amber", kind="jewel"), inventory=(50, 100), jewels=(100, 100), dropped={GameAction.JEWELS: 1})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(GameAction.JEWELS) == 2
+    assert game.sold == ["Amber"]
+
+
+async def test_a_dropped_backpack_key_is_pressed_again():
+    game = _Game(inventory=(50, 100), dropped={GameAction.BACKPACK: 2})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(GameAction.BACKPACK) == 3
+
+
+async def test_a_slow_jewel_page_is_waited_for_without_a_second_press():
+    """A second press on a page that did open late would shut it."""
+    game = _Game(inventory=(50, 100), jewels=(100, 100), slow={GameAction.JEWELS: 0.05})
+
+    assert await game.run(_machine(safety_delay=0.2)) == "SUCCESS"
+
+    assert game.count(GameAction.JEWELS) == 1
+    assert game.sold == ["Common Boots"]
+
+
+async def test_a_page_already_showing_is_not_pressed_again():
+    game = _Game(inventory=(50, 100))
+    game.spellbook_open, game.page = True, "inventory"
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(GameAction.BACKPACK) == 0
+    assert game.count(GameAction.JEWELS) == 1
+
+
+async def test_a_jewel_page_that_never_opens_fails_and_closes_the_backpack():
+    machine = _machine()
+    game = _Game(inventory=(100, 100), dropped={GameAction.JEWELS: float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(GameAction.JEWELS) > 1
+    assert game.sold is None
+    assert not game.spellbook_open
+    assert _warned(machine, "player 1's jewel page did not open")
+
+
+async def test_a_backpack_that_never_opens_fails():
+    machine = _machine()
+    game = _Game(dropped={GameAction.BACKPACK: float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(GameAction.JEWELS) == 0
+    assert _warned(machine, "player 1's backpack did not open")
+
+
+# ---------------------------------------------------------------------------
+# Opening the shop, and its tabs
+# ---------------------------------------------------------------------------
+
+
+async def test_a_dropped_click_on_the_quicksell_button_is_sent_again():
+    game = _Game(dropped={tuple(QUICKSELL_JEWEL_OPEN_PATH): 1})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(QUICKSELL_JEWEL_OPEN_PATH) == 2
+    assert game.sold == ["Common Boots"]
+
+
+async def test_a_shop_that_never_opens_fails_and_closes_the_backpack():
+    machine = _machine()
+    game = _Game(dropped={tuple(QUICKSELL_JEWEL_OPEN_PATH): float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(QUICKSELL_JEWEL_OPEN_PATH) > 1
+    assert not game.spellbook_open
+    assert _warned(machine, "the quicksell window did not open")
+
+
+async def test_a_dropped_all_tab_click_is_sent_again_so_the_whole_backpack_sells():
+    """The shop opens on the jewel tab: selling from there would leave the inventory full."""
+    game = _Game([*_items("Amber", kind="jewel"), *_items("Old Hat")], dropped={tuple(QUICKSELL_ALL_TAB_PATH): 1})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(QUICKSELL_ALL_TAB_PATH) == 2
+    assert game.sold == ["Amber", "Old Hat"]
+
+
+async def test_a_shop_already_on_all_is_clicked_twice_and_sold_from():
+    """Nothing says which tab shows, so a list that never changes is All showing already."""
+    game = _Game(_items("Old Hat"), opens_on="all")
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(QUICKSELL_ALL_TAB_PATH) == qs._ALL_TAB_CLICKS
+    assert game.sold == ["Old Hat"]
+
+
+async def test_an_empty_quicksell_list_sells_nothing_and_succeeds():
+    """Everything filling the bags is locked: there is nothing to sell, and nothing broke."""
+    machine = _machine()
+    game = _Game([_Item("Locked Hat", "locked")])
+
+    assert await game.run(machine) == "SUCCESS"
+
+    assert game.count(QUICKSELL_ALL_BUTTON_PATH) == 0
+    assert not game.shop_open and not game.spellbook_open
+    assert any("lists nothing" in msg for msg, _ in machine.logs)
+
+
+# ---------------------------------------------------------------------------
+# Select All: a toggle, read by the Sell button
+# ---------------------------------------------------------------------------
+
+
+async def test_a_dropped_select_all_is_sent_again():
+    game = _Game(_items("Old Hat", "Rare Hat"), dropped={tuple(QUICKSELL_ALL_BUTTON_PATH): 1})
+
+    assert await game.run(_machine(keep_list=["rare"])) == "SUCCESS"
+
+    assert game.count(QUICKSELL_ALL_BUTTON_PATH) == 2
+    assert game.sold == ["Old Hat"]
+
+
+async def test_a_slow_select_all_is_waited_for_without_a_second_click():
+    """A second click on one that did land would clear everything, and every uncheck after
+    it would check a kept item to sell."""
+    game = _Game(_items("Old Hat", "Rare Hat"), slow={tuple(QUICKSELL_ALL_BUTTON_PATH): 0.05})
+
+    assert await game.run(_machine(safety_delay=0.2, keep_list=["rare"])) == "SUCCESS"
+
+    assert game.count(QUICKSELL_ALL_BUTTON_PATH) == 1
+    assert game.sold == ["Old Hat"]
+
+
+async def test_a_select_all_that_never_lands_sells_nothing_and_fails():
+    machine = _machine(keep_list=["rare"])
+    game = _Game(_items("Old Hat", "Rare Hat"), dropped={tuple(QUICKSELL_ALL_BUTTON_PATH): float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.sold is None
+    assert game.count(quicksell_item_checkbox_path(1)) == 0
+    assert not game.shop_open and not game.spellbook_open
+    assert _warned(machine, "Select All selected nothing")
+
+
+async def test_with_something_already_selected_select_all_is_not_clicked_and_nothing_sells():
+    """Select All would send no click, and each uncheck would check a kept item instead."""
+    machine = _machine(keep_list=["rare"])
+    game = _Game(_items("Old Hat", "Rare Hat"))
+    game.checked = {0}
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(QUICKSELL_ALL_BUTTON_PATH) == 0
+    assert game.sold is None
+    assert _warned(machine, "Sell read as enabled before anything was selected")
+
+
+async def test_the_crowns_question_after_select_all_is_answered_yes():
+    game = _Game(include_crowns_question=True)
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.sends_after(QUICKSELL_ALL_BUTTON_PATH)[0] == qs.MESSAGE_BOX_CENTER
+    assert game.sold == ["Common Boots"]
+
+
+# ---------------------------------------------------------------------------
+# The keep list
+# ---------------------------------------------------------------------------
+
+
+async def test_keeps_items_matching_keyword():
+    game = _Game(_items("Rare Hat", "Common Boots"))
+
+    assert await game.run(_machine(keep_list=["hat"])) == "SUCCESS"
+
+    assert game.sold == ["Common Boots"]
+    assert game.count(quicksell_item_checkbox_path(0)) == 1
+
+
+async def test_a_ticked_item_spares_only_itself():
+    """keep_list=['=Couch Potatoes'] unchecks that row and leaves Red Couch Potatoes to be sold."""
+    game = _Game(_items("Red Couch Potatoes", "<center>Couch Potatoes"))
+
+    assert await game.run(_machine(keep_list=["=Couch Potatoes"])) == "SUCCESS"
+
+    assert game.sold == ["Red Couch Potatoes"]
+
+
+async def test_case_insensitive_keep_match():
+    game = _Game(_items("Common Boots", "Firebrand Staff"))
+
+    assert await game.run(_machine(keep_list=["STAFF"])) == "SUCCESS"
+
+    assert game.sold == ["Common Boots"]
+
+
+async def test_non_matching_items_are_sold():
+    game = _Game(_items("Common Boots"))
+
+    assert await game.run(_machine(keep_list=["hat"])) == "SUCCESS"
+
+    assert game.count(quicksell_item_checkbox_path(0)) == 0
+    assert game.sold == ["Common Boots"]
+
+
+async def test_with_everything_kept_the_shop_is_closed_until_gone_before_the_backpack():
+    """The backpack's close button is behind the shop until the shop is gone."""
+    game = _Game(_items("Rare Hat"), dropped={tuple(QUICKSELL_CLOSE_BUTTON_PATH): 1})
+
+    assert await game.run(_machine(keep_list=["hat"])) == "SUCCESS"
+
+    assert game.count(QUICKSELL_SELL_BUTTON_PATH) == 0
+    assert game.sold is None
+    assert game.sends[-3:] == [QUICKSELL_CLOSE_BUTTON_PATH, QUICKSELL_CLOSE_BUTTON_PATH, qs.BACKPACK_CLOSE_BUTTON_PATH]
+
+
+async def test_with_everything_kept_a_shop_that_will_not_close_fails():
+    machine = _machine(keep_list=["hat"])
+    game = _Game(_items("Rare Hat"), dropped={tuple(QUICKSELL_CLOSE_BUTTON_PATH): float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert _warned(machine, "quicksell window did not close")
+    assert game.count(qs.BACKPACK_CLOSE_BUTTON_PATH) == 0
+
+
+async def test_a_selection_lost_with_nothing_unchecked_is_not_reported_as_all_kept():
+    """Sell grays only once the keep list unchecks something; grayed with nothing unchecked
+    means a click went astray, which must not read as "everything was kept"."""
+    machine = _machine()
+    game = _Game(_items("Old Hat"))
+
+    async def lose_the_selection(*_args):
+        game.checked.clear()
+        return 0
+
+    with patch.object(qs, "_process_quicksell_pages", new=lose_the_selection):
+        assert await game.run(machine) == "FAILURE"
+
+    assert game.sold is None
+    assert _warned(machine, "nothing was left selected")
+
+
+# ---------------------------------------------------------------------------
+# Pages: never one processed twice (#247)
+# ---------------------------------------------------------------------------
+
+
+async def test_kept_items_on_every_page_are_kept():
+    game = _Game([*_many("Old Hat", 10), *_items("Rare Ring"), *_many("Old Boots", 12), *_items("Rare Amulet")])
+
+    assert await game.run(_machine(keep_list=["rare"])) == "SUCCESS"
+
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) == 2
+    assert "Rare Ring" not in game.sold and "Rare Amulet" not in game.sold
+    assert len(game.sold) == 22
+
+
+async def test_a_lost_page_turn_after_kept_rows_sells_nothing_rather_than_click_them_twice():
+    """The second click on a kept row checks it again, and it is sold."""
+    machine = _machine(keep_list=["rare"])
+    game = _Game([*_items("Rare Ring"), *_many("Old Hat", 14)], dropped={tuple(QUICKSELL_NEXT_PAGE_PATH): 1})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(quicksell_item_checkbox_path(0)) == 1
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) == 1
+    assert game.sold is None
+    assert not game.shop_open and not game.spellbook_open
+    assert _warned(machine, "page 1 did not turn")
+
+
+async def test_a_lost_page_turn_with_nothing_kept_on_the_page_is_clicked_again():
+    game = _Game([*_many("Old Hat", 10), *_items("Rare Ring")], dropped={tuple(QUICKSELL_NEXT_PAGE_PATH): 2})
+
+    assert await game.run(_machine(keep_list=["rare"])) == "SUCCESS"
+
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) == 3
+    assert "Rare Ring" not in game.sold
+    assert len(game.sold) == 10
+
+
+async def test_a_slow_page_turn_is_waited_for_without_a_second_click():
+    """A second click would turn past a page whose kept items would then be sold."""
+    game = _Game([*_many("Old Hat", 10), *_items("Rare Ring")], slow={tuple(QUICKSELL_NEXT_PAGE_PATH): 0.05})
+
+    assert await game.run(_machine(safety_delay=0.2, keep_list=["rare"])) == "SUCCESS"
+
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) == 1
+    assert "Rare Ring" not in game.sold
+
+
+async def test_two_pages_of_the_same_kept_item_sell_nothing():
+    """A turn to a page listing the same items can't be seen, and a second click could skip it."""
+    machine = _machine(keep_list=["amber"])
+    game = _Game([*[_Item("Amber", "jewel")] * 20, *_items("Old Hat")])
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.sold is None
+    assert all(game.count(quicksell_item_checkbox_path(row)) == 1 for row in range(qs._ROWS_PER_PAGE))
+
+
+async def test_two_pages_of_the_same_unkept_item_all_sell():
+    game = _Game([*[_Item("Amber", "jewel")] * 20, *_items("Old Hat")])
+
+    assert await game.run() == "SUCCESS"
+
+    assert len(game.sold) == 21
+
+
+async def test_a_checkbox_that_cannot_be_clicked_sells_nothing():
+    machine = _machine(keep_list=["rare"])
+    game = _Game(_items("Rare Ring", "Old Hat"))
+    real_click = game.click
+
+    def click(path):
+        return False if path == quicksell_item_checkbox_path(0) else real_click(path)
+
+    game.click = click
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.sold is None
+    assert _warned(machine, "row 1's checkbox could not be clicked")
 
 
 def test_the_page_cap_covers_both_bags_with_a_margin():
@@ -614,60 +757,171 @@ def test_the_page_cap_covers_both_bags_with_a_margin():
     assert qs._max_pages(0) == qs._PAGE_MARGIN
 
 
-async def test_a_next_page_arrow_that_never_disables_stops_at_the_cap_and_warns():
-    machine = FakeMachine()
+async def test_a_next_page_arrow_that_never_disables_stops_at_the_cap_and_sells_nothing():
+    """Stopping short of the last page leaves its kept items checked, so nothing is sold."""
+    page = {"no": 0}
+
+    async def text(_client, path):
+        # Each page lists one kept hat, and every turn is seen.
+        return f"Old Hat {page['no']}" if path == quicksell_item_title_path(0) else ""
+
+    async def click(_client, path):
+        if path == QUICKSELL_NEXT_PAGE_PATH:
+            page["no"] += 1
+        return True
+
     with (
         patch_helper("is_enabled_by_path", new=AsyncMock(return_value=True)),
-        patch_helper("click_by_path", new=AsyncMock(return_value=True)) as mock_click,
-        patch_helper("get_text_by_path", new=AsyncMock(return_value="")),
-        patch.object(qs, "POLL_INTERVAL", 0),
+        patch_helper("click_by_path", new=AsyncMock(side_effect=click)) as mock_click,
+        patch_helper("get_text_by_path", new=AsyncMock(side_effect=text)),
+        pytest.raises(qs._StopSale, match="stopped after 3 pages"),
     ):
-        await qs._process_quicksell_pages(machine, FakeClient(), ["hat"], max_pages=3)
+        first = ["Old Hat 0"] + [""] * (qs._ROWS_PER_PAGE - 1)
+        await qs._process_quicksell_pages(FakeMachine(), FakeClient(), ["hat"], 3, 0.01, first)
 
     next_page_clicks = [c for c in mock_click.call_args_list if c.args[1] == QUICKSELL_NEXT_PAGE_PATH]
     assert len(next_page_clicks) == 2
-    assert _warned(machine, "stopped after 3 pages")
 
 
 async def test_the_last_page_ends_the_walk_without_a_warning():
-    machine = FakeMachine()
-    with (
-        patch_helper("is_enabled_by_path", new=AsyncMock(side_effect=[True, True, False])),
-        patch_helper("click_by_path", new=AsyncMock(return_value=True)) as mock_click,
-        patch_helper("get_text_by_path", new=AsyncMock(return_value="")),
-        patch.object(qs, "POLL_INTERVAL", 0),
-    ):
-        await qs._process_quicksell_pages(machine, FakeClient(), ["hat"], max_pages=3)
+    machine = _machine()
+    game = _Game(_many("Old Hat", 25))
 
-    next_page_clicks = [c for c in mock_click.call_args_list if c.args[1] == QUICKSELL_NEXT_PAGE_PATH]
-    assert len(next_page_clicks) == 2
+    assert await game.run(machine) == "SUCCESS"
+
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) == 2
     assert not [msg for msg, level in machine.logs if level == logging.WARNING]
 
 
 async def test_the_cap_comes_from_the_backpack_and_jewel_pouch_capacities():
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
+    game = _Game(inventory=(100, 100), jewels=(10, 60))
 
-    p = _make_patchers()
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["poll_interval"]:
-        with (
-            patch.object(qs, "_jewel_space", new=AsyncMock(return_value=(10, 60))),
-            patch.object(qs, "_process_quicksell_pages", new=AsyncMock()) as pages,
-        ):
-            await qs.run(_machine(), [client], {})
+    with patch.object(qs, "_process_quicksell_pages", new=AsyncMock(return_value=0)) as pages:
+        await game.run()
 
     assert pages.call_args.args[3] == qs._max_pages(160)
 
 
+# ---------------------------------------------------------------------------
+# Pets
+# ---------------------------------------------------------------------------
+
+
+_WITH_PETS = [*_items("Old Hat"), *_items("Princess Sparkles", "Mr Whiskers", kind="pet"), *_items("Old Boots")]
+
+
+async def test_sell_pets_off_keeps_the_pets():
+    game = _Game(_WITH_PETS)
+
+    assert await game.run(_machine(sell_pets=False)) == "SUCCESS"
+
+    assert game.count(QUICKSELL_PET_TAB_PATH) == 1
+    assert game.sold == ["Old Hat", "Old Boots"]
+
+
+async def test_sell_pets_off_with_no_pets_sends_no_select_all_on_the_empty_pet_tab():
+    game = _Game(_items("Old Hat", "Old Boots"))
+
+    assert await game.run(_machine(sell_pets=False)) == "SUCCESS"
+
+    assert game.count(QUICKSELL_ALL_BUTTON_PATH) == 1
+    assert game.sold == ["Old Hat", "Old Boots"]
+
+
+async def test_sell_pets_on_leaves_the_pet_tab_alone():
+    game = _Game(_WITH_PETS)
+
+    assert await game.run(_machine(sell_pets=True)) == "SUCCESS"
+
+    assert game.count(QUICKSELL_PET_TAB_PATH) == 0
+    assert game.sold == ["Old Hat", "Princess Sparkles", "Mr Whiskers", "Old Boots"]
+
+
+async def test_a_dropped_pet_tab_click_is_sent_again_rather_than_deselecting_on_all():
+    """Select All sent to the All tab would clear everything, and the keep list's unchecks
+    would then check exactly the kept items to sell."""
+    game = _Game([*_WITH_PETS, *_items("Rare Ring")], dropped={tuple(QUICKSELL_PET_TAB_PATH): 1})
+
+    assert await game.run(_machine(sell_pets=False, keep_list=["rare"])) == "SUCCESS"
+
+    assert game.count(QUICKSELL_PET_TAB_PATH) == 2
+    assert game.sold == ["Old Hat", "Old Boots"]
+
+
+async def test_a_pet_tab_that_never_shows_sells_nothing():
+    machine = _machine(sell_pets=False)
+    game = _Game(_WITH_PETS, dropped={tuple(QUICKSELL_PET_TAB_PATH): float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.sold is None
+    assert game.count(QUICKSELL_ALL_BUTTON_PATH) == 1
+    assert _warned(machine, "the Pet tab did not show")
+
+
+async def test_a_dropped_click_back_to_the_all_tab_is_sent_again():
+    # The first All tab click (finding All) lands; the one back from the Pet tab is lost once.
+    game = _Game(_WITH_PETS)
+    sent = {"all": 0}
+    real_click = game.click
+
+    def click(path):
+        if path == QUICKSELL_ALL_TAB_PATH and game.tab == "pet":
+            sent["all"] += 1
+            if sent["all"] == 1:
+                game.sends.append(list(path))
+                return True
+        return real_click(path)
+
+    game.click = click
+
+    assert await game.run(_machine(sell_pets=False)) == "SUCCESS"
+
+    assert sent["all"] == 2
+    assert game.sold == ["Old Hat", "Old Boots"]
+
+
+async def test_pets_left_selected_are_declined_at_the_sale_and_nothing_sells():
+    """Select All on the Pet tab is sent once; if it is lost, the game's own question about
+    pets is what shows it, and No cancels the sale."""
+    machine = _machine(sell_pets=False)
+    game = _Game(_WITH_PETS)
+    real_click = game.click
+    clicks = {"select_all": 0}
+
+    def click(path):
+        if path == QUICKSELL_ALL_BUTTON_PATH:
+            clicks["select_all"] += 1
+            if clicks["select_all"] == 2:  # the one on the Pet tab
+                game.sends.append(list(path))
+                return True
+        return real_click(path)
+
+    game.click = click
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert clicks["select_all"] == 2
+    assert game.sold is None
+    assert qs.MESSAGE_BOX_RIGHT in game.sends
+    assert not game.shop_open and not game.spellbook_open
+    assert _warned(machine, "a pet was still in the sale with Sell Pets off")
+
+
+async def test_with_sell_pets_on_the_question_about_pets_is_confirmed():
+    game = _Game(_WITH_PETS)
+
+    assert await game.run(_machine(sell_pets=True)) == "SUCCESS"
+
+    assert qs.MESSAGE_BOX_RIGHT not in game.sends
+    assert "Princess Sparkles" in game.sold
+
+
 async def test_warns_that_a_keep_list_cannot_spare_a_pet():
     """Sell Pets on plus a keep list is the case where a pet is silently sold."""
-    client = FakeClient()
-    client.backpack_space.return_value = (50, 100)
     machine = _machine(keep_list=["hat"], sell_pets=True)
 
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["jewel_full"], p["poll_interval"]:
-        await qs.run(machine, [client], {})
+    await _Game(inventory=(50, 100)).run(machine)
 
     # INFO, not WARNING: the notice is advisory — Sell Pets with a keep list is a legitimate
     # configuration, just one whose keywords cannot match a pet. Keyed on the message rather
@@ -677,27 +931,171 @@ async def test_warns_that_a_keep_list_cannot_spare_a_pet():
 
 async def test_no_pet_warning_without_a_keep_list():
     """Nothing was asked to be kept, so there is nothing to be surprised by."""
-    client = FakeClient()
-    client.backpack_space.return_value = (50, 100)
     machine = _machine()
 
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["jewel_full"], p["poll_interval"]:
-        await qs.run(machine, [client], {})
+    await _Game(inventory=(50, 100)).run(machine)
 
     assert not [msg for msg, level in machine.logs if level == logging.INFO and "nickname" in msg]
 
 
 async def test_no_pet_warning_when_pets_are_not_being_sold():
-    client = FakeClient()
-    client.backpack_space.return_value = (50, 100)
     machine = _machine(keep_list=["hat"], sell_pets=False)
 
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["jewel_full"], p["poll_interval"]:
-        await qs.run(machine, [client], {})
+    await _Game(inventory=(50, 100)).run(machine)
 
     assert not [msg for msg, level in machine.logs if level == logging.INFO and "nickname" in msg]
+
+
+# ---------------------------------------------------------------------------
+# The sale itself
+# ---------------------------------------------------------------------------
+
+
+async def test_a_full_backpack_is_sold_and_the_backpack_closed():
+    game = _Game()
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.sends_after(QUICKSELL_SELL_BUTTON_PATH)[0] == QUICKSELL_CONFIRM_SELL_PATH
+    assert game.sends_after(QUICKSELL_CONFIRM_SELL_PATH) == [qs.BACKPACK_CLOSE_BUTTON_PATH]
+
+
+async def test_a_dropped_sell_click_is_sent_again():
+    game = _Game(dropped={tuple(QUICKSELL_SELL_BUTTON_PATH): 1})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(QUICKSELL_SELL_BUTTON_PATH) == 2
+    assert game.sold == ["Common Boots"]
+
+
+async def test_a_dropped_confirmation_click_is_sent_again():
+    game = _Game(dropped={tuple(QUICKSELL_CONFIRM_SELL_PATH): 1})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.count(QUICKSELL_CONFIRM_SELL_PATH) == 2
+    assert game.sold == ["Common Boots"]
+
+
+async def test_a_sale_the_game_never_asks_to_confirm_fails_and_closes_the_shop():
+    machine = _machine()
+    game = _Game(confirm_appears=False)
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(QUICKSELL_SELL_BUTTON_PATH) > 1
+    assert game.count(QUICKSELL_CONFIRM_SELL_PATH) == 0
+    assert not game.shop_open and not game.spellbook_open
+    assert _warned(machine, "the sale's confirmation did not come up")
+
+
+async def test_a_confirmation_reading_open_before_sell_is_clicked_sells_nothing():
+    machine = _machine()
+    game = _Game()
+    real_clicked = game._clicked
+
+    def clicked(path):
+        real_clicked(path)
+        if path == QUICKSELL_ALL_BUTTON_PATH:
+            game.confirm_open = True
+
+    game._clicked = clicked
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(QUICKSELL_SELL_BUTTON_PATH) == 0
+    assert game.sold is None
+
+
+async def test_a_dropped_close_click_is_sent_again_until_the_backpack_is_gone():
+    """The game drops clicks sent while it is busy after a sale; one click left the backpack open."""
+    game = _Game(dropped={tuple(qs.BACKPACK_CLOSE_BUTTON_PATH): 2})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.sends_after(QUICKSELL_CONFIRM_SELL_PATH) == [qs.BACKPACK_CLOSE_BUTTON_PATH] * 3
+    assert not game.spellbook_open
+
+
+async def test_a_backpack_that_stays_open_fails_the_node_and_says_so():
+    machine = _machine()
+    game = _Game(dropped={tuple(qs.BACKPACK_CLOSE_BUTTON_PATH): float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert _warned(machine, "did not close")
+
+
+async def test_every_question_the_sale_raises_is_confirmed_before_the_backpack_closes():
+    """Answering No to any of them cancels the whole sale, so each one gets the center button.
+    These three are the ones a real sale raised, which was every one the old loop allowed for."""
+    game = _Game([*_items("Old Hat"), *_items("Princess Sparkles", kind="pet")], dialogs=(_CROWNS, _GOLD))
+
+    assert await game.run(_machine(sell_pets=True)) == "SUCCESS"
+
+    assert game.sends_after(QUICKSELL_CONFIRM_SELL_PATH) == [
+        qs.MESSAGE_BOX_CENTER,
+        qs.MESSAGE_BOX_CENTER,
+        qs.MESSAGE_BOX_CENTER,
+        qs.BACKPACK_CLOSE_BUTTON_PATH,
+    ]
+
+
+async def test_a_dropped_answer_is_clicked_again_until_that_dialog_goes():
+    game = _Game(dialogs=(_CROWNS, _GOLD), dropped={tuple(qs.MESSAGE_BOX_CENTER): 1})
+
+    assert await game.run() == "SUCCESS"
+
+    assert game.sold == ["Common Boots"]
+    assert game.sends_after(QUICKSELL_CONFIRM_SELL_PATH).count(qs.MESSAGE_BOX_CENTER) == 3
+
+
+async def test_a_dialog_the_sale_did_not_raise_is_cancelled_and_the_sale_goes_on():
+    machine = _machine()
+    game = _Game(dialogs=(_CROWNS, _STRANGER, _GOLD))
+
+    assert await game.run(machine) == "SUCCESS"
+
+    assert game.sold == ["Common Boots"]
+    assert game.sends_after(QUICKSELL_CONFIRM_SELL_PATH)[:3] == [
+        qs.MESSAGE_BOX_CENTER,
+        qs.MESSAGE_BOX_RIGHT,
+        qs.MESSAGE_BOX_CENTER,
+    ]
+    # Named by what it is, never by its caption, which can carry a wizard's name.
+    assert not any("invited" in msg for msg, _level in machine.logs)
+
+
+async def test_a_dialog_that_will_not_close_fails_the_sale():
+    machine = _machine()
+    game = _Game(dialogs=(_GOLD,), dropped={tuple(qs.MESSAGE_BOX_CENTER): float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert _warned(machine, "would not close")
+    assert game.count(qs.BACKPACK_CLOSE_BUTTON_PATH) == 0
+
+
+async def test_endless_dialogs_fail_the_sale_rather_than_answer_forever():
+    machine = _machine()
+    # Alternating: the same caption twice running is one dialog answered twice, as it should be.
+    game = _Game(dialogs=(_CROWNS, _GOLD) * qs._MAX_DIALOGS)
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert _warned(machine, "dialogs came up")
+
+
+async def test_a_backpack_that_never_comes_back_after_the_sale_fails(monkeypatch):
+    monkeypatch.setattr(qs, "QUICKSELL_COMPLETE_TIMEOUT", 0.05)
+    machine = _machine()
+    game = _Game(dialogs=(_GOLD,))
+    game._finish_if_answered = lambda: None  # the shop never goes
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert _warned(machine, "did not come back")
 
 
 # ---------------------------------------------------------------------------
@@ -711,12 +1109,6 @@ async def test_no_pet_warning_when_pets_are_not_being_sold():
 # The settings used are the per-test isolated ones from conftest, not the
 # developer's.
 # ---------------------------------------------------------------------------
-
-
-def _full_backpack() -> FakeClient:
-    client = FakeClient()
-    client.backpack_space.return_value = (100, 100)
-    return client
 
 
 def _bot(*options: BotOptionModel) -> BotConfig:
@@ -737,76 +1129,43 @@ def _bot(*options: BotOptionModel) -> BotConfig:
 async def test_enable_quicksell_off_is_a_no_op_that_succeeds():
     """A user who turned selling off has not broken the run, so this is not a failure —
     and nothing may be clicked, because the backpack is full and it would sell."""
-    client = _full_backpack()
+    game = _Game()
 
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"] as mock_click, p["is_enabled"], p["get_text"], p["jewel_full"]:
-        result = await qs.run(_machine(enabled=False), [client], {})
+    assert await game.run(_machine(enabled=False)) == "SUCCESS"
 
-    assert result == "SUCCESS"
-    assert mock_click.call_args_list == []
-    client.send_key.assert_not_called()
-
-
-async def test_sell_pets_off_deselects_the_pet_tab():
-    client = _full_backpack()
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with (
-        p["poll_until"],
-        p["click_by_path"] as mock_click,
-        p["is_enabled"],
-        p["get_text"],
-        p["jewel_full"],
-        p["poll_interval"],
-    ):
-        await qs.run(_machine(sell_pets=False), [client], {})
-
-    assert any(call.args[1] == QUICKSELL_PET_TAB_PATH for call in mock_click.call_args_list)
-
-
-async def test_sell_pets_on_leaves_the_pet_tab_alone():
-    client = _full_backpack()
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with (
-        p["poll_until"],
-        p["click_by_path"] as mock_click,
-        p["is_enabled"],
-        p["get_text"],
-        p["jewel_full"],
-        p["poll_interval"],
-    ):
-        await qs.run(_machine(sell_pets=True), [client], {})
-
-    assert not any(call.args[1] == QUICKSELL_PET_TAB_PATH for call in mock_click.call_args_list)
+    assert game.sends == []
 
 
 async def test_sell_wrenches_off_adds_the_keyword_to_the_keep_list():
     """Keep is expressed as a keep-list keyword, so the bool has to reach the list —
     the union of the two mechanisms happens in one place or they drift apart."""
     machine = _machine(sell_socket_wrenches=False)
-    client = _full_backpack()
+    game = _Game(_items("Socket Wrench", "Old Hat"))
 
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["jewel_full"], p["poll_interval"]:
-        await qs.run(machine, [client], {})
+    await game.run(machine)
 
     assert any("socket wrench" in msg for msg, _ in machine.logs)
+    assert game.sold == ["Old Hat"]
 
 
 async def test_the_log_names_every_resolved_value():
     """The bot file does not show what will be sold, so the log has to."""
     machine = _machine(keep_list=["hat"], sell_pets=True, sell_socket_wrenches=False)
-    client = _full_backpack()
 
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"], p["is_enabled"], p["get_text"], p["jewel_full"], p["poll_interval"]:
-        await qs.run(machine, [client], {})
+    await _Game(inventory=(50, 100)).run(machine)
 
     line = next(msg for msg, _ in machine.logs if msg.startswith("quicksell: enabled="))
     assert "sell_pets=True" in line and "sell_socket_wrenches=False" in line
     assert "'hat'" in line and "'socket wrench'" in line
+
+
+async def test_the_users_own_keep_list_spares_an_item_the_bot_would_sell():
+    SettingsManager.instance().set_general(qs.USER_KEEP_LIST_KEY, ["hat"])
+    game = _Game(_items("Rare Hat", "Old Boots"))
+
+    assert await game.run(_machine(keep_list=[])) == "SUCCESS"
+
+    assert game.sold == ["Old Boots"]
 
 
 # --- the four levels, through the editor's own resolver ---------------------------
@@ -853,22 +1212,6 @@ def test_enable_quicksell_defaults_to_off():
 
 
 # --- the user's own keep list (#34) -------------------------------------------------
-
-
-async def test_the_users_own_keep_list_spares_an_item_the_bot_would_sell():
-    SettingsManager.instance().set_general(qs.USER_KEEP_LIST_KEY, ["hat"])
-    client = _full_backpack()
-
-    def _text_for_path(client_arg, path):
-        return "Rare Hat" if path == quicksell_item_title_path(0) else ""
-
-    p = _make_patchers(is_jewel_full_returns=False)
-    with p["poll_until"], p["click_by_path"] as mock_click, p["is_enabled"], p["jewel_full"], p["poll_interval"]:
-        with patch_helper("get_text_by_path", side_effect=_text_for_path, new_callable=AsyncMock):
-            result = await qs.run(_machine(keep_list=[]), [client], {})
-
-    assert result == "SUCCESS"
-    assert quicksell_item_checkbox_path(0) in [c.args[1] for c in mock_click.call_args_list]
 
 
 def test_the_users_own_keep_list_survives_a_bot_value_replacing_the_authors():
