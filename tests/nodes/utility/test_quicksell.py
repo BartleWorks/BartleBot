@@ -102,7 +102,8 @@ class _Game:
     toggles its row, the arrow turns a page. Sell is enabled while anything is checked. The
     shop opens on the jewel tab unless ``opens_on`` says otherwise.
 
-    ``dropped`` maps a path (or a GameAction) to how many of its sends the game loses before
+    The list's page number reads "2/5" unless ``page_label`` is False, as it would if its
+    path were wrong. ``dropped`` maps a path (or a GameAction) to how many of its sends the game loses before
     one lands; ``slow`` to how many seconds a landed one takes to show. ``sold`` is what the
     sale sold, None until one has finished.
     """
@@ -117,6 +118,7 @@ class _Game:
         dialogs: tuple[str, ...] = (),
         include_crowns_question: bool = False,
         confirm_appears: bool = True,
+        page_label: bool = True,
         dropped: dict | None = None,
         slow: dict | None = None,
     ):
@@ -128,6 +130,7 @@ class _Game:
         self.pending_dialogs = list(dialogs)
         self.include_crowns_question = include_crowns_question
         self.confirm_appears = confirm_appears
+        self.page_label = page_label
         self.dropped = {self._key(k): v for k, v in (dropped or {}).items()}
         self.slow = {self._key(k): v for k, v in (slow or {}).items()}
 
@@ -192,6 +195,8 @@ class _Game:
             return self.dialogs[0] if self.dialogs else ""
         if path == JEWEL_INVENTORY_SPACE_PATH:
             return "" if self.jewels is None else f"<center>{self.jewels[0]}/{self.jewels[1]}"
+        if path == qs._PAGE_NUMBER_PATH:
+            return f"<center>{self.page_no + 1}/{self._pages()}</center>" if self.shop_open and self.page_label else ""
         for row in range(qs._ROWS_PER_PAGE):
             if path == quicksell_item_title_path(row):
                 rows = self._rows()
@@ -685,10 +690,13 @@ async def test_kept_items_on_every_page_are_kept():
     assert len(game.sold) == 22
 
 
-async def test_a_lost_page_turn_after_kept_rows_sells_nothing_rather_than_click_them_twice():
-    """The second click on a kept row checks it again, and it is sold."""
+async def test_without_a_page_number_a_lost_turn_after_kept_rows_sells_nothing():
+    """Read from the rows, a turn can't be told from a lost click, and a second click on a
+    kept row checks it again, and it is sold."""
     machine = _machine(keep_list=["rare"])
-    game = _Game([*_items("Rare Ring"), *_many("Old Hat", 14)], dropped={tuple(QUICKSELL_NEXT_PAGE_PATH): 1})
+    game = _Game(
+        [*_items("Rare Ring"), *_many("Old Hat", 14)], page_label=False, dropped={tuple(QUICKSELL_NEXT_PAGE_PATH): 1}
+    )
 
     assert await game.run(machine) == "FAILURE"
 
@@ -719,15 +727,81 @@ async def test_a_slow_page_turn_is_waited_for_without_a_second_click():
     assert "Rare Ring" not in game.sold
 
 
-async def test_two_pages_of_the_same_kept_item_sell_nothing():
-    """A turn to a page listing the same items can't be seen, and a second click could skip it."""
-    machine = _machine(keep_list=["amber"])
-    game = _Game([*[_Item("Amber", "jewel")] * 20, *_items("Old Hat")])
+_KEYS = [_Item("Stone Skeleton Key")] * 50  # a night's Jabberwock farm: five full pages of one kept item
+
+
+async def test_pages_of_one_kept_item_are_all_kept_and_the_rest_sold():
+    """Identical pages look alike, so each turn is read from the page number."""
+    game = _Game([*_KEYS, *_many("Old Hat", 5)])
+
+    # Skeleton keys are kept unless Sell Skeleton Keys is on.
+    assert await game.run(_machine()) == "SUCCESS"
+
+    assert game.sold == [f"Old Hat {n}" for n in range(1, 6)]
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) == 5
+    assert all(game.count(quicksell_item_checkbox_path(row)) == 5 for row in range(qs._ROWS_PER_PAGE))
+
+
+async def test_a_lost_turn_between_identical_pages_is_clicked_again_not_processed_twice():
+    game = _Game([*_KEYS, *_many("Old Hat", 5)], dropped={tuple(QUICKSELL_NEXT_PAGE_PATH): 1})
+
+    assert await game.run(_machine()) == "SUCCESS"
+
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) == 6
+    assert all(game.count(quicksell_item_checkbox_path(row)) == 5 for row in range(qs._ROWS_PER_PAGE))
+    assert game.sold == [f"Old Hat {n}" for n in range(1, 6)]
+
+
+async def test_a_turn_that_skips_a_page_sells_nothing():
+    """A slow click and its resend both landing turn two pages, and the one between would sell."""
+    machine = _machine()
+    game = _Game([*_KEYS, *_many("Old Hat", 5)])
+    real_clicked = game._clicked
+
+    def clicked(path):
+        real_clicked(path)
+        if path == QUICKSELL_NEXT_PAGE_PATH and game.page_no == 1:
+            real_clicked(path)
+
+    game._clicked = clicked
 
     assert await game.run(machine) == "FAILURE"
 
     assert game.sold is None
     assert all(game.count(quicksell_item_checkbox_path(row)) == 1 for row in range(qs._ROWS_PER_PAGE))
+    assert _warned(machine, "page 1 turned to page 3 rather than 2")
+
+
+async def test_a_page_that_never_turns_sells_nothing():
+    machine = _machine()
+    game = _Game([*_KEYS, *_many("Old Hat", 5)], dropped={tuple(QUICKSELL_NEXT_PAGE_PATH): float("inf")})
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.count(QUICKSELL_NEXT_PAGE_PATH) > 1
+    assert all(game.count(quicksell_item_checkbox_path(row)) == 1 for row in range(qs._ROWS_PER_PAGE))
+    assert game.sold is None
+    assert _warned(machine, "page 1 did not turn")
+
+
+async def test_without_a_page_number_two_pages_of_the_same_kept_item_sell_nothing():
+    """Read from the rows, a turn to a page listing the same items can't be seen, and a
+    second click could skip it."""
+    machine = _machine(keep_list=["amber"])
+    game = _Game([*[_Item("Amber", "jewel")] * 20, *_items("Old Hat")], page_label=False)
+
+    assert await game.run(machine) == "FAILURE"
+
+    assert game.sold is None
+    assert all(game.count(quicksell_item_checkbox_path(row)) == 1 for row in range(qs._ROWS_PER_PAGE))
+
+
+async def test_without_a_page_number_pages_with_different_items_still_sell():
+    game = _Game([*_many("Old Hat", 10), *_items("Rare Ring")], page_label=False)
+
+    assert await game.run(_machine(keep_list=["rare"])) == "SUCCESS"
+
+    assert game.sold == [f"Old Hat {n}" for n in range(1, 11)]
 
 
 async def test_two_pages_of_the_same_unkept_item_all_sell():

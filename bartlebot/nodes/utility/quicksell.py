@@ -4,6 +4,7 @@ import asyncio
 import enum
 import logging
 import math
+import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -198,6 +199,12 @@ _CONFIRM_WINDOW_PATH = QUICKSELL_CONFIRM_SELL_PATH[:-1]
 #: Clicks on the All tab while the list stays as it was. Nothing says which tab shows, so a
 #: list that never changes may be All showing already, and is not clicked until a timeout.
 _ALL_TAB_CLICKS = 2
+
+#: The quicksell list's page number, "2/5", between its arrows. Named labelScrollPage in the
+#: game's layout (GUI/SellQuickSell.gui in _Shared-WorldData.wad), where the backpack's, read as
+#: "1/2" by core's decks module, is PageNumber; not yet read in game.
+_PAGE_NUMBER_PATH = [*QUICKSELL_NEXT_PAGE_PATH[:-1], "labelScrollPage"]
+_PAGE_NUMBER = re.compile(r"(\d+)\s*/\s*(\d+)")
 
 #: Pages the page loop walks past what the two bags can hold before it gives up (#247).
 #:
@@ -1163,6 +1170,18 @@ def _max_pages(capacity: int) -> int:
     return math.ceil(max(capacity, 0) / _ROWS_PER_PAGE) + _PAGE_MARGIN
 
 
+async def _page_number(client) -> int | None:
+    """The page of the quicksell list showing, from its "2/5" label, or None if it can't be read."""
+    text = node_helpers.strip_html(await node_helpers.get_text_by_path(client, _PAGE_NUMBER_PATH))
+    found = _PAGE_NUMBER.search(text)
+    return int(found.group(1)) if found else None
+
+
+async def _page_left(client, page: int) -> bool:
+    """The page number no longer reads ``page``: the list turned, or the number went unreadable."""
+    return await _page_number(client) != page
+
+
 async def _process_quicksell_pages(
     machine, client, keep_list: list[str], max_pages: int, interval: float, first_page: list[str]
 ) -> int:
@@ -1174,21 +1193,37 @@ async def _process_quicksell_pages(
     A checkbox is a toggle whose state can't be read, so each kept row is clicked once, and
     the one thing that must never happen is a page's rows clicked twice: the second click
     checks the kept item again, and it is sold (#247). So a page is processed only once the
-    list is seen to change after the next-page click. A page with kept rows whose next page
-    can't be seen ends the sale: the click was lost or slow, or the next page lists the
-    same items, and either clicking again (which could skip a page of kept items) or
-    processing the page again would sell them. A page with no kept rows is safe either way,
-    so its next page is clicked again, Safety Delay apart, by walking it once more: any
-    page skipped that way listed the same items, none of them kept. Every page's titles are
-    read again after its clicks, so a late tab or page change ends the sale too.
+    list is seen to turn after the next-page click.
 
-    Walks at most ``max_pages`` pages, so an arrow that reads enabled but never advances
-    cannot keep it going for good, and stops there with nothing sold rather than selling
-    the kept items on the pages it did not reach.
+    The turn is read from the list's page number, never from its rows: a night's farm can
+    fill several pages with one kept item, and identical pages look alike. Next is clicked
+    again, Safety Delay apart, while the number still reads the page just processed, and
+    the page that shows must be the next one. One that reads any other number, a slow click
+    and its resend both landing, ends the sale, since a page was skipped.
+
+    Where the number can't be read on the first page, a turn is read from the rows instead.
+    A page with kept rows whose next page can't be seen then ends the sale: the click was
+    lost or slow, or the next page lists the same items, and either clicking again (which
+    could skip a page of kept items) or processing the page again would sell them. A page
+    with no kept rows is safe either way, so its next page is clicked again, Safety Delay
+    apart, by walking it once more: any page skipped that way listed the same items, none of
+    them kept.
+
+    Every page's rows and number are read again after its clicks, so a late tab or page
+    change ends the sale too. Walks at most ``max_pages`` pages, so an arrow that reads
+    enabled but never advances cannot keep it going for good, and stops there with nothing
+    sold rather than selling the kept items on the pages it did not reach.
     """
     titles = await _settled_titles(client, interval)
     if titles != first_page:
         raise _StopSale("the list changed before its keep-list items were unchecked")
+    page = await _page_number(client)
+    if page != 1:
+        machine.log(
+            f"quicksell: the list's page number reads {page!r} on its first page; reading its turns from its rows",
+            logging.DEBUG,
+        )
+        page = None
     pages = unchecked = 0
     while True:
         rows = [row for row, text in enumerate(titles) if text and matching_keyword(text, keep_list) is not None]
@@ -1198,7 +1233,7 @@ async def _process_quicksell_pages(
                 raise _StopSale(f"row {row + 1}'s checkbox could not be clicked, so a kept item would be sold")
         unchecked += len(rows)
         pages += 1
-        if rows and await _page_titles(client) != titles:
+        if rows and (await _page_titles(client) != titles or page is not None and await _page_number(client) != page):
             raise _StopSale("the list changed while its keep-list items were being unchecked")
 
         # Advance to the next page if the button is enabled, else stop.
@@ -1209,13 +1244,28 @@ async def _process_quicksell_pages(
                 f"stopped after {pages} pages with the next-page arrow still enabled; "
                 "keep-list items on any later page would have been sold"
             )
-        await node_helpers.click_by_path(client, QUICKSELL_NEXT_PAGE_PATH)
-        turned = await node_helpers.poll_until(lambda t=titles: _list_differs(client, t), interval, POLL_INTERVAL)
-        if not turned and rows:
-            raise _StopSale(
-                f"page {pages} did not turn, or the next page lists the same items, so its keep-list "
-                "items can't be told apart"
+        if page is not None:
+            await click_until_shown(
+                client,
+                QUICKSELL_NEXT_PAGE_PATH,
+                lambda p=page: _page_left(client, p),
+                interval=interval,
+                timeout=TRIGGER_TIMEOUT,
             )
+            now = await _page_number(client)
+            if now == page:
+                raise _StopSale(f"page {page} did not turn")
+            if now != page + 1:
+                raise _StopSale(f"page {page} turned to page {now!r} rather than {page + 1}")
+            page = now
+        else:
+            await node_helpers.click_by_path(client, QUICKSELL_NEXT_PAGE_PATH)
+            turned = await node_helpers.poll_until(lambda t=titles: _list_differs(client, t), interval, POLL_INTERVAL)
+            if not turned and rows:
+                raise _StopSale(
+                    f"page {pages} did not turn, or the next page lists the same items, so its keep-list "
+                    "items can't be told apart"
+                )
         titles = await _settled_titles(client, interval)
 
 
