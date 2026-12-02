@@ -278,6 +278,24 @@ def check_native(_root: Path) -> str:
     return "curl_cffi, WebView2, Pillow DDS, Velopack, combat DSL grammar, update signature"
 
 
+def check_route_search(_root: Path) -> str:
+    """Core's route search, compiled by numba: numba and llvmlite load, and the kernel compiles,
+    or loads from numba's cache, and searches, as a walk's first plan would. Says which, and
+    where the cache is: a build that cannot keep it would compile again on every start."""
+    import numba  # noqa: PLC0415
+    from bartleby.runtime.movement import search  # noqa: PLC0415
+
+    search.warm()
+    kernel = search._kernel
+    cache = Path(kernel._cache.cache_path)
+    _require(
+        cache.is_relative_to(numba.config.CACHE_DIR),
+        f"the compiled search is cached in {cache}, outside {numba.config.CACHE_DIR}",
+    )
+    loaded = sum(kernel.stats.cache_hits.values())
+    return f"{'loaded from' if loaded else 'compiled into'} {cache}"
+
+
 def check_qt(_root: Path) -> str:
     """Qt's platform plugin and SVG support, and every icon and the logo rendering. No window is shown."""
     from bartleby.qt.logo import TREE_SVG  # noqa: PLC0415
@@ -304,6 +322,7 @@ CHECKS: tuple[tuple[str, CheckFn], ...] = (
     ("game data", check_game_data),
     ("type dump", check_type_dump),
     ("native", check_native),
+    ("route search", check_route_search),
     ("qt", check_qt),
 )
 
