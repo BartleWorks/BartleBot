@@ -280,6 +280,20 @@ first, since two programs hooking one client clash. It found what splits Dragons
 box tilted into a ramp and a leaning slab, which the grid reads as wall (core's
 `docs/WALKING.md`, *What is not done*, says why they stay that way).
 
+### What holds the event loop: `loop_profile.py`
+
+`uv run --no-sync python tools/loop_profile.py record --pid <app> --seconds 600` samples the
+running app's main thread with py-spy (through `uvx`, so the app needs no new dependency) into
+`logs/profile/`, and `report` sorts each busy sample into a group: the health monitor's five
+loops, the machine's three watchers, walking and `MobWatch`, the client refresh, fights, nodes,
+painting, Qt's own C++ work, and the rest. Each group gets its share of the loop's time and how
+much of it was reading memory; the other threads are listed after. A sample goes to the first
+rule in `RULES` that any of its frames matches, so a new watcher needs a rule placed by
+priority. It samples in blocking mode: `--nonblocking` read the idle app 14-19% busy where blocking
+read 26%, and tore stacks no rule could place. Pair it with `run_trace_report.py`'s *Background
+reads* (the reads per second no span claims, and their time) and the stall tracer's
+`logs/stalls/` for the same run, as Stage 1 of epic #301 (#244) did.
+
 ### Zone connectivity: `tools/zone_graph/`
 
 Which zones connect, where gates and arrival points sit, and the hub/spiral-door zone

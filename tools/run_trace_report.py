@@ -372,8 +372,16 @@ def background(trace: Trace) -> list[str]:
         return ["No background reads recorded."]
     reads = sum(t["reads"] for t in trace.ticks)
     read_s = sum(t["read_s"] for t in trace.ticks)
-    seconds = max(len(trace.ticks), 1)
-    return [f"{reads} reads outside any span ({_ms(read_s)}), about {reads / seconds:.0f} a second"]
+    # A tick holds what was read since the one before it, the first since the trace began.
+    starts = [0.0] + [t["t"] for t in trace.ticks[:-1]]
+    seconds = max(trace.ticks[-1]["t"], 1e-9)
+    busiest, since = max(zip(trace.ticks, starts, strict=True), key=lambda pair: pair[0]["read_s"])
+    return [
+        f"{reads} reads outside any span ({_ms(read_s)}) in {_ms(seconds)}: about {reads / seconds:.0f} a second, "
+        f"taking {read_s / seconds * 1000:.1f} ms of each second ({read_s / seconds:.1%} of the loop)",
+        f"The busiest tick, at +{busiest['t']:.0f} s: {busiest['reads']} reads in {_ms(busiest['read_s'])} "
+        f"over {_ms(busiest['t'] - since)}",
+    ]
 
 
 def report(trace: Trace, slow_rounds: int = 3) -> str:

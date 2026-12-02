@@ -168,3 +168,16 @@ def test_moves_say_what_watching_mobs_cost_the_walks(tmp_path):
 
 def test_a_trace_with_no_walks_says_so(trace):
     assert report.moves(trace) == ["No walks in this trace."]
+
+
+def test_background_reads_say_their_count_and_time_per_second_and_the_busiest_tick(trace):
+    text = "\n".join(report.background(trace))
+    # 100 reads in 10 ms over the 2 s the ticks cover.
+    assert "100 reads outside any span (10 ms) in 2.00 s: about 50 a second, taking 5.0 ms of each second" in text
+    assert "(0.5% of the loop)" in text
+    assert "The busiest tick, at +2 s: 60 reads in 6 ms over 1.00 s" in text
+
+
+def test_no_ticks_say_so(trace):
+    trace.ticks.clear()
+    assert report.background(trace) == ["No background reads recorded."]
