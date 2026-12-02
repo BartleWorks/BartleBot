@@ -3,6 +3,7 @@
 import asyncio
 import logging
 
+from bartleby.runtime.actions.node_helpers import click_until_shown
 from bartleby.runtime.clients import game_keys
 from bartleby.runtime.game import dialog_captions
 from bartleby.runtime.game.key_bindings import GameAction
@@ -180,6 +181,7 @@ from bartleby.runtime.timing import (  # noqa: E402
     POLL_INTERVAL,
     SIGHTING_SETTLE_TIMEOUT,
     TEAMUP_QUEUE_TIMEOUT,
+    TRIGGER_TIMEOUT,
     ZONE_CHANGE_TIMEOUT,
 )
 
@@ -312,26 +314,39 @@ async def _enter_teamup(machine, clients: list, from_zone: str, team_size: int, 
         )
         return False
 
-    machine.log("Clicking team-up button", logging.DEBUG)
-    await asyncio.gather(*[node_helpers.click_by_path(c, DUNGEON_ENTRANCE_TEAMUP_BUTTON_PATH) for c in clients])
-
-    machine.log("Waiting for team-up confirmation window…", logging.DEBUG)
+    # Team-Up is clicked again, Safety Delay apart, while its window still reads closed: a
+    # click sent while the entrance prompt is still opening can be dropped, and one click
+    # with a Safety Delay's wait failed the node on it.
+    machine.log("Clicking team-up button until its window opens", logging.DEBUG)
+    numbers = walking.player_numbers(machine, clients)
     appeared = await asyncio.gather(
         *[
-            node_helpers.poll_until(
-                lambda c=c: node_helpers.is_visible_by_path(c, ENTER_TEAMUP_BUTTON_PATH),
-                safety_delay,
-                POLL_INTERVAL,
+            click_until_shown(
+                c,
+                DUNGEON_ENTRANCE_TEAMUP_BUTTON_PATH,
+                lambda c=c: _teamup_window_open(c),
+                interval=safety_delay,
+                timeout=TRIGGER_TIMEOUT,
             )
             for c in clients
         ]
     )
     if not all(appeared):
-        machine.log("FAILURE: team-up confirmation window never appeared", logging.WARNING)
+        closed = [n for n, ok in zip(numbers, appeared) if not ok]
+        machine.log(f"FAILURE: team-up confirmation window never appeared for player(s) {closed}", logging.WARNING)
         return False
 
+    # A checkbox, so a second click would untick it, and nothing read so far says which box
+    # is ticked: it is clicked once, only once the window reads open. A click not sent, the
+    # box missing or grayed, is warned of; the queue then takes whatever size is ticked.
     machine.log(f"Selecting {team_size}-player team size checkbox", logging.DEBUG)
-    await asyncio.gather(*[node_helpers.click_by_path(c, checkbox_path) for c in clients])
+    ticked = await asyncio.gather(*[node_helpers.click_by_path(c, checkbox_path) for c in clients])
+    if not all(ticked):
+        unticked = [n for n, ok in zip(numbers, ticked) if not ok]
+        machine.log(
+            f"Could not tick the {team_size}-player box for player(s) {unticked}: missing or grayed",
+            logging.WARNING,
+        )
 
     machine.log("Clicking enter team-up button", logging.DEBUG)
     joined = await asyncio.gather(*[_join_queue(c, from_zone, safety_delay) for c in clients])
@@ -360,6 +375,17 @@ async def _enter_teamup(machine, clients: list, from_zone: str, team_size: int, 
             await asyncio.gather(*[game_keys.press(c, GameAction.MOVE_LEFT, 0.1) for c in clients])
             last_afk = now
         await asyncio.sleep(POLL_INTERVAL)
+
+
+async def _teamup_window_open(client) -> bool:
+    """Whether the Team-Up confirmation window is up, read by the window and its Enter button.
+
+    The window itself, because the button keeps reading visible once the window has closed;
+    the button too, since it is what this used to be read by.
+    """
+    return await node_helpers.is_visible_by_path(
+        client, TEAMUP_CONFIRMATION_WINDOW_PATH
+    ) and await node_helpers.is_visible_by_path(client, ENTER_TEAMUP_BUTTON_PATH)
 
 
 async def _join_queue(client, from_zone: str, safety_delay: float) -> bool:

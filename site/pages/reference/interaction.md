@@ -137,7 +137,7 @@ The bot stops after 10 consecutive failures on this node.
 **Returns**
 
 - **SUCCESS**: Every player interacted, and all dialogue is closed.
-- **FAILURE**: The interact prompt never appeared, or dialogue didn't close in time.
+- **FAILURE**: The interact prompt never appeared, pressing X never took effect, or dialogue didn't close in time.
 
 **Bot options** it adds to the bot's **Options** tab:
 

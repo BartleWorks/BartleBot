@@ -181,16 +181,17 @@ def _housing_patches(unequip_returns=None, equip_returns=True):
 
 
 async def test_castle_is_unequipped_before_home_and_restored_after():
+    """Both click the Castles tab again every Safety Delay until it shows."""
     client = FakeClient()
     unequip, equip = _housing_patches(unequip_returns="Red Barn Farm")
     press = patch.object(wc, "_press_home_until_dorm", new=AsyncMock(return_value=True))
 
     with unequip as u, equip as e, press:
-        result = await wc.teleport_home_and_verify_dorm(FakeMachine(), [client])
+        result = await wc.teleport_home_and_verify_dorm(FakeMachine(options={"Safety Delay": 4.0}), [client])
 
     assert result is True
-    u.assert_awaited_once_with(client)
-    e.assert_awaited_once_with(client, "Red Barn Farm")
+    u.assert_awaited_once_with(client, 4.0)
+    e.assert_awaited_once_with(client, "Red Barn Farm", 4.0)
 
 
 async def test_castle_is_restored_even_when_home_fails():
@@ -203,7 +204,7 @@ async def test_castle_is_restored_even_when_home_fails():
         result = await wc.teleport_home_and_verify_dorm(FakeMachine(), [client])
 
     assert result is False
-    e.assert_awaited_once_with(client, "Red Barn Farm")
+    e.assert_awaited_once_with(client, "Red Barn Farm", 0.01)
 
 
 async def test_castle_is_restored_even_when_home_raises():
@@ -214,7 +215,7 @@ async def test_castle_is_restored_even_when_home_raises():
     with unequip, equip as e, press, pytest.raises(RuntimeError):
         await wc.teleport_home_and_verify_dorm(FakeMachine(), [client])
 
-    e.assert_awaited_once_with(client, "Red Barn Farm")
+    e.assert_awaited_once_with(client, "Red Barn Farm", 0.01)
 
 
 async def test_no_castle_equipped_skips_the_restore():
@@ -255,7 +256,7 @@ async def test_only_clients_with_castles_are_restored():
     with unequip, equip as e, press:
         await wc.teleport_home_and_verify_dorm(FakeMachine(), [c_castle, c_dorm])
 
-    e.assert_awaited_once_with(c_castle, "Red Barn Farm")
+    e.assert_awaited_once_with(c_castle, "Red Barn Farm", 0.01)
 
 
 async def test_each_players_castle_outcome_is_logged_at_info():
@@ -293,7 +294,7 @@ async def test_the_restore_follows_the_player_even_if_the_list_is_reordered_mean
     with unequip, equip as e, press:
         await wc.teleport_home_and_verify_dorm(FakeMachine(), clients)
 
-    e.assert_awaited_once_with(c_castle, "Red Barn Farm")
+    e.assert_awaited_once_with(c_castle, "Red Barn Farm", 0.01)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

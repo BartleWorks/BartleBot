@@ -1686,16 +1686,41 @@ async def test_each_mover_in_another_zone_is_given_its_reason():
 # ── pick_up ──────────────────────────────────────────────────────────────────
 
 
+class _Pickup:
+    """An item whose prompt shows until an X press lands; the first *dropped* presses are lost.
+
+    A press that lands clears the prompt *slow* seconds later, as the item is taken.
+    """
+
+    def __init__(self, client, *, dropped: int = 0, slow: float = 0.0):
+        self.dropped = dropped
+        self.slow = slow
+        self.gone_at: float | None = None
+        self.presses = 0
+        client.send_key.side_effect = self._press
+        client.is_in_npc_range.side_effect = self._showing
+
+    async def _press(self, key, _seconds):
+        self.presses += 1
+        if self.dropped > 0:
+            self.dropped -= 1
+        elif self.gone_at is None:
+            self.gone_at = asyncio.get_running_loop().time() + self.slow
+
+    async def _showing(self) -> bool:
+        return self.gone_at is None or asyncio.get_running_loop().time() < self.gone_at
+
+
 async def test_pick_up_walks_there_presses_x_at_the_prompt_and_waits_for_it_to_clear():
     client = FakeClient()
-    client.is_in_npc_range.side_effect = [True, False]
+    item = _Pickup(client)
     spot = XYZ(1.0, 2.0, 3.0)
 
     assert await nh.pick_up(FakeMachine(), client, 1, spot, 1.0, 0) is nh.Pickup.COLLECTED
     (where,) = client.walk_to.await_args.args
     assert tuple(where) == (1.0, 2.0, 3.0)
     client.teleport.assert_not_called()
-    client.send_key.assert_called_once()
+    assert item.presses == 1
 
 
 async def test_pick_up_without_a_prompt_presses_nothing():
@@ -1705,11 +1730,33 @@ async def test_pick_up_without_a_prompt_presses_nothing():
     client.send_key.assert_not_called()
 
 
-async def test_pick_up_whose_prompt_stays_is_not_collected():
+async def test_pick_up_presses_again_after_the_safety_delay_when_a_press_is_dropped(monkeypatch):
+    """One press used to leave the item behind, and the node moved on or skipped it."""
+    set_helper(monkeypatch, "POLL_INTERVAL", 0)
+    client = FakeClient()
+    item = _Pickup(client, dropped=2)
+
+    assert await nh.pick_up(FakeMachine(), client, 1, XYZ(1.0, 2.0, 3.0), 0.05, 0) is nh.Pickup.COLLECTED
+    assert item.presses == 3
+
+
+async def test_pick_up_waits_for_a_slow_pickup_without_pressing_again(monkeypatch):
+    set_helper(monkeypatch, "POLL_INTERVAL", 0)
+    client = FakeClient()
+    item = _Pickup(client, slow=0.05)
+
+    assert await nh.pick_up(FakeMachine(), client, 1, XYZ(1.0, 2.0, 3.0), 0.2, 0) is nh.Pickup.COLLECTED
+    assert item.presses == 1
+
+
+async def test_pick_up_whose_prompt_stays_is_not_collected(monkeypatch):
+    """It gives up after MAX_RETRIES presses, each given the Safety Delay."""
+    set_helper(monkeypatch, "POLL_INTERVAL", 0)
     client = FakeClient()
     client.is_in_npc_range.return_value = True
 
     assert await nh.pick_up(FakeMachine(), client, 1, XYZ(1.0, 2.0, 3.0), 0.05, 0) is nh.Pickup.NOT_DISMISSED
+    assert 1 < client.send_key.await_count <= nh.MAX_RETRIES
 
 
 async def test_pick_up_whose_walk_fails_presses_nothing():

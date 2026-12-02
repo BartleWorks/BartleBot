@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from bartleby.runtime.actions.node_helpers import click_until_shown
 from bartleby.runtime.game import dialog_captions, realms
 from bartleby.runtime.paths import (
     REALM_CURRENT_NAME_PATH,
@@ -111,15 +112,28 @@ async def navigate_pages(machine, client, steps: int, timeout: float, tag: str) 
     After each click, polls until the row-0 realm name changes to confirm the page
     actually flipped before proceeding to the next step. Returns False if any step
     does not produce a content change within *timeout*.
+
+    The arrow is clicked again every Safety Delay, since one sent while the list is still
+    drawing can be dropped, but only while row 0 still reads the old name: a blank row is
+    a page still drawing after a click that landed, and another click then would turn two.
     """
     direction = REALM_NEXT_PAGE_PATH if steps > 0 else REALM_PREV_PAGE_PATH
+    interval = machine.get_option("Safety Delay", 3.0)
+    loop = asyncio.get_running_loop()
     for step in range(abs(steps)):
         before = await row_name(client, 0)
-        await node_helpers.click_by_path(client, direction)
-        if not await node_helpers.poll_until(
-            lambda b=before: _content_changed(client, b),
-            timeout,
-            POLL_INTERVAL,
+        deadline = loop.time() + timeout
+
+        async def _left_the_page(b=before) -> bool:
+            return await row_name(client, 0) != b
+
+        if not (
+            await click_until_shown(client, direction, _left_the_page, interval=interval, timeout=timeout)
+            and await node_helpers.poll_until(
+                lambda b=before: _content_changed(client, b),
+                max(deadline - loop.time(), 0.0),
+                POLL_INTERVAL,
+            )
         ):
             machine.log(
                 f"{tag}: page did not change on step {step + 1}/{abs(steps)} "
@@ -147,38 +161,62 @@ async def has_next_page(client) -> bool:
     return await node_helpers.is_enabled_by_path(client, REALM_NEXT_PAGE_PATH)
 
 
+async def click_tab(client, path: list[str], is_shown, *, interval: float, timeout: float) -> bool:
+    """Click a spellbook tab, then again every *interval* until *is_shown()* reads True.
+
+    A tab is no toggle, so unlike click_until_shown the first click goes out whatever
+    *is_shown* reads: a control on a page the spellbook is not showing can go on reading
+    visible (``is_visible_by_path``), and trusting that read would leave the wrong page up.
+    Re-clicking a tab already showing changes nothing. False if the page never shows
+    within *interval* plus *timeout*.
+    """
+    await node_helpers.click_by_path(client, path)
+    if await node_helpers.poll_until(is_shown, interval, POLL_INTERVAL):
+        return True
+    return await click_until_shown(client, path, is_shown, interval=interval, timeout=timeout)
+
+
 async def open_realm_list(machine, client, safety_delay: float, tag: str) -> bool:
     """Open the spellbook to the Realms tab and wait for the list to render.
 
-    Spellbook -> Preferences tab -> Realms tab. The list can be slow to appear on the
-    first open: the panel itself gets *safety_delay*, then the first realm name gets
-    *safety_delay* again, so a page-change check never compares against an empty
-    initial state. Closes the spellbook again on a failure past the first step.
+    Spellbook -> Preferences tab -> Realms tab. Each is clicked again every
+    *safety_delay*, up to TRIGGER_TIMEOUT, until its page shows, since a click sent while
+    the spellbook is still opening can be dropped. The spellbook button is a toggle, so it
+    is clicked only while the spellbook reads closed. The list can be slow to appear on
+    the first open, so the first realm name then gets *safety_delay* to render, and a
+    page-change check never compares against an empty initial state. Closes the
+    spellbook again on a failure past the first step.
     """
     machine.log(f"{tag}: opening spellbook", logging.DEBUG)
-    await node_helpers.click_by_path(client, SPELLBOOK_BUTTON_PATH)
-    if not await node_helpers.poll_until(
-        lambda: node_helpers.is_visible_by_path(client, SPELLBOOK_PREFERENCES_TAB_PATH),
-        safety_delay,
-        POLL_INTERVAL,
+    if not await click_until_shown(
+        client,
+        SPELLBOOK_BUTTON_PATH,
+        lambda: node_helpers.is_spellbook_open(client),
+        interval=safety_delay,
+        timeout=TRIGGER_TIMEOUT,
     ):
         machine.log("FAILURE: spellbook did not open", logging.WARNING)
         return False
 
     machine.log(f"{tag}: opening Preferences tab", logging.DEBUG)
-    await node_helpers.click_by_path(client, SPELLBOOK_PREFERENCES_TAB_PATH)
-    await node_helpers.poll_until(
+    if not await click_tab(
+        client,
+        SPELLBOOK_PREFERENCES_TAB_PATH,
         lambda: node_helpers.is_visible_by_path(client, SPELLBOOK_REALMS_BUTTON_PATH),
-        safety_delay,
-        POLL_INTERVAL,
-    )
+        interval=safety_delay,
+        timeout=TRIGGER_TIMEOUT,
+    ):
+        machine.log("FAILURE: the spellbook's Preferences page did not open", logging.WARNING)
+        await close_spellbook(client)
+        return False
 
     machine.log(f"{tag}: opening Realms tab", logging.DEBUG)
-    await node_helpers.click_by_path(client, SPELLBOOK_REALMS_BUTTON_PATH)
-    if not await node_helpers.poll_until(
+    if not await click_tab(
+        client,
+        SPELLBOOK_REALMS_BUTTON_PATH,
         lambda: node_helpers.is_visible_by_path(client, REALM_CURRENT_NAME_PATH),
-        safety_delay,
-        POLL_INTERVAL,
+        interval=safety_delay,
+        timeout=TRIGGER_TIMEOUT,
     ):
         machine.log("FAILURE: realms panel did not open", logging.WARNING)
         await close_spellbook(client)

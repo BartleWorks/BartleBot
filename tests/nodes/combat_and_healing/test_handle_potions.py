@@ -1,5 +1,6 @@
 """Unit tests for the handle_potions node."""
 
+import asyncio
 import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -107,6 +108,15 @@ def _depleted_client(zone: str = "WizardCity/WC_Olde_Town") -> FakeClient:
     c.calc_health_ratio.return_value = 0.1
     _mana(c, 50)
     _potions(c, 0)
+    c.zone_name.return_value = zone
+    c.body.position.return_value = XYZ(0.0, 0.0, 0.0)
+    return c
+
+
+def _short_client(zone: str = "WizardCity/WC_Olde_Town", charge: int = 3) -> FakeClient:
+    """Client above thresholds with some potions but not a full set — a top-up."""
+    c = _well_stocked_client()
+    _potions(c, charge)
     c.zone_name.return_value = zone
     c.body.position.return_value = XYZ(0.0, 0.0, 0.0)
     return c
@@ -686,8 +696,8 @@ async def test_full_refill_happy_path():
     assert result == "SUCCESS"
 
 
-async def test_only_depleted_clients_enter_refill():
-    """Well-stocked client is excluded from the buying group."""
+async def test_a_player_with_a_full_set_stays_behind():
+    """A full client has nothing to buy, so it stays where it is."""
     c_ok = _well_stocked_client()
     c_depleted = _depleted_client()
     buy_mock = AsyncMock()
@@ -702,6 +712,154 @@ async def test_only_depleted_clients_enter_refill():
     assert result == "SUCCESS"
     assert buy_mock.call_count == 1
     assert buy_mock.call_args.args[1] is c_depleted
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# run() — players short of a full set top up on a buyer's trip
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _recording(result: str = "SUCCESS", fails: tuple = ()):
+    """A mark or recall stand-in that records who it ran for, failing for `fails`."""
+    seen: list = []
+
+    async def step(_machine, clients, _params):
+        seen.extend(clients)
+        return "FAILURE" if any(clients[0] is f for f in fails) else result
+
+    return seen, step
+
+
+def _bought(buy: AsyncMock) -> list:
+    return [call.args[1] for call in buy.await_args_list]
+
+
+async def test_a_player_short_of_a_full_set_tops_up_on_a_buyers_trip():
+    buyer, short, full = _depleted_client(), _short_client(), _well_stocked_client()
+    marked, mark = _recording()
+    recalled, recall = _recording()
+    buy = AsyncMock(side_effect=_fill)
+    machine = _machine()
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        patch.object(teleport_to_marked_location, "run", new=recall),
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        _trip_ok(),
+    ):
+        result = await hp.run(machine, [buyer, short, full], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _bought(buy) == [buyer, short]
+    assert marked == recalled == [buyer, short]
+    assert short.potions["charge"] == 10
+    assert "Player(s) [1] are out of potions; player(s) [2] top up on the same trip" in [m for m, _ in machine.logs]
+
+
+async def test_players_short_of_a_full_set_start_no_trip():
+    clients = [_short_client(), _short_client(charge=1)]
+    mark = AsyncMock(return_value="SUCCESS")
+
+    with patch.object(mark_location, "run", new=mark):
+        result = await hp.run(_machine(), clients, _PARAMS)
+
+    assert result == "SUCCESS"
+    mark.assert_not_awaited()
+
+
+async def test_a_top_up_outside_mark_zone_stays_and_the_trip_goes_on():
+    buyer, elsewhere = _depleted_client(zone="MyDungeon"), _short_client(zone="OtherZone")
+    marked, mark = _recording()
+    buy = AsyncMock(side_effect=_fill)
+    params = {**_PARAMS, "mark_zone": "MyDungeon"}
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        _RECALL_OK,
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        _trip_ok(),
+    ):
+        result = await hp.run(_machine(), [buyer, elsewhere], params)
+
+    assert result == "SUCCESS"
+    assert marked == [buyer]
+    assert _bought(buy) == [buyer]
+
+
+async def test_a_top_up_in_a_transit_zone_stays_and_the_trip_goes_on():
+    for transit_zone in [hp.DORM_ZONE, hp.RAVENWOOD_ZONE]:
+        buyer, stuck = _depleted_client(), _short_client(zone=transit_zone)
+        buy = AsyncMock(side_effect=_fill)
+
+        with _MARK_OK, _RECALL_OK, patch.object(hp, "_buy_potions_for_client", new=buy), _trip_ok():
+            result = await hp.run(_machine(), [buyer, stuck], _PARAMS)
+
+        assert result == "SUCCESS", transit_zone
+        assert _bought(buy) == [buyer]
+
+
+async def test_a_top_up_with_no_mana_to_mark_stays_instead_of_porting():
+    buyer, broke = _depleted_client(), _short_client()
+    _mana(broke, 0)
+    buy = AsyncMock(side_effect=_fill)
+    calls, ports = _ported(machine := _machine())
+
+    with (
+        _MARK_OK,
+        _RECALL_OK,
+        _mark_button(broke),
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        ports,
+        _trip_ok(),
+    ):
+        result = await hp.run(machine, [buyer, broke], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _bought(buy) == [buyer]
+    assert calls == []
+    assert any("Player(s) [2] couldn't mark" in msg for msg, _ in machine.logs)
+
+
+async def test_a_top_up_whose_mark_fails_stays_and_the_trip_goes_on():
+    """A buyer's failed mark fails the node; a top-up's leaves it behind."""
+    buyer, short = _depleted_client(), _short_client()
+    _marked, mark = _recording(fails=(short,))
+    buy = AsyncMock(side_effect=_fill)
+
+    with (
+        patch.object(mark_location, "run", new=mark),
+        _RECALL_OK,
+        patch.object(hp, "_buy_potions_for_client", new=buy),
+        _trip_ok(),
+    ):
+        result = await hp.run(_machine(), [buyer, short], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert _bought(buy) == [buyer]
+
+
+async def test_a_buyer_with_no_mana_ports_to_a_top_up_that_recalled():
+    broke, short = _no_mana_client(), _short_client()
+    calls, ports = _ported(machine := _machine())
+
+    with _MARK_OK, _RECALL_OK, _mark_button(broke), _buy_fills(), ports, _trip_ok():
+        result = await hp.run(machine, [broke, short], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert calls == [([broke], [short])]
+
+
+async def test_the_commons_shortcut_takes_only_the_top_ups_standing_in_the_commons():
+    buyer, here, away = _depleted_client(zone=COMMONS), _short_client(zone=COMMONS), _short_client()
+    buy = AsyncMock(side_effect=_fill)
+    shop = AsyncMock(return_value=True)
+
+    with patch.object(hp, "_open_potion_shop", new=shop), patch.object(hp, "_buy_potions_for_client", new=buy):
+        result = await hp.run(_machine(), [buyer, here, away], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert shop.await_args.args[1] == [buyer, here]
+    assert _bought(buy) == [buyer, here]
 
 
 async def test_multi_client_refill_uses_per_client_positions():
@@ -959,109 +1117,239 @@ async def test_shop_opens_on_second_attempt():
 # _buy_potions_for_client
 # ══════════════════════════════════════════════════════════════════════════════
 
-_SLEEP = patch("asyncio.sleep", new=AsyncMock())
+_SAFETY_DELAY = 0.05
 
 
-async def test_buy_already_full_no_clicks():
-    """Potion charge already at max → loop exits immediately, nothing clicked."""
+class _PotionShop:
+    """Hilda Brewer's shop as _buy_potions_for_client sees it, on one client.
+
+    The first `dropped_x`, `dropped_fill` and `dropped_buy` sends of X, Fill All and Buy are
+    lost, as one sent while the shop is still animating open can be. A Buy that lands with
+    Fill All selected raises the charge `slow` seconds later, to full or by what `gold` still
+    buys, whichever is less. Exit closes the shop and clears the selection.
+    """
+
+    def __init__(
+        self,
+        client: FakeClient,
+        *,
+        charge: int,
+        maximum: int = 10,
+        gold: float = float("inf"),
+        open_: bool = True,
+        dropped_x: float = 0,
+        dropped_fill: float = 0,
+        dropped_buy: float = 0,
+        slow: float = 0.0,
+    ):
+        self.charge, self.gold, self.open, self.selected = charge, gold, open_, False
+        self.dropped = {"x": dropped_x, "fill": dropped_fill, "buy": dropped_buy}
+        self.slow = slow
+        self.lands: tuple[float, int] | None = None
+        self.xs = self.fills = self.buys = self.exits = 0
+        client.stats.potion_max = AsyncMock(return_value=maximum)
+        client.stats.potion_charge = AsyncMock(side_effect=self._charge)
+        client.send_key = AsyncMock(side_effect=self._key)
+        self.maximum = maximum
+
+    @staticmethod
+    def _now() -> float:
+        return asyncio.get_running_loop().time()
+
+    def _lost(self, send: str) -> bool:
+        if self.dropped[send] > 0:
+            self.dropped[send] -= 1
+            return True
+        return False
+
+    async def _charge(self) -> int:
+        if self.lands is not None and self._now() >= self.lands[0]:
+            self.charge, self.lands = self.lands[1], None
+        return self.charge
+
+    async def _key(self, code, _seconds=0):
+        if code == Keycode.X:
+            self.xs += 1
+            if not self._lost("x"):
+                self.open = True
+
+    async def _visible(self, _client, path):
+        return path == hp.POTION_SHOP_BASE_PATH and self.open
+
+    async def _click(self, _client, path):
+        if path == hp.POTION_EXIT_PATH:
+            self.exits += 1
+            self.open = self.selected = False
+        elif path == hp.POTION_FILL_ALL_PATH:
+            self.fills += 1
+            if not self._lost("fill"):
+                self.selected = True
+        elif path == hp.POTION_BUY_PATH:
+            self.buys += 1
+            if not self._lost("buy") and self.selected and self.lands is None:
+                bought = int(min(self.maximum - self.charge, self.gold))
+                self.gold -= bought
+                self.lands = (self._now() + self.slow, self.charge + bought)
+        return True
+
+    @contextmanager
+    def patched(self, monkeypatch, timeout: float = 0.5):
+        """The shop's reads and clicks, with every wait compressed but the Safety Delay."""
+        set_helper(monkeypatch, "POLL_INTERVAL", 0.001)
+        monkeypatch.setattr(hp, "POLL_INTERVAL", 0.001)
+        monkeypatch.setattr(hp, "SHOP_CLICK_DELAY", 0.001)
+        monkeypatch.setattr(hp, "TRIGGER_TIMEOUT", timeout)
+        monkeypatch.setattr(hp, "SHOP_OPEN_TIMEOUT", timeout)
+        monkeypatch.setattr(hp, "SHOP_EXIT_CLICK_INTERVAL", 0.001)
+        with (
+            patch_helper("is_visible_by_path", new=AsyncMock(side_effect=self._visible)),
+            patch_helper("click_by_path", new=AsyncMock(side_effect=self._click)),
+        ):
+            yield
+
+
+def _shopper() -> FakeMachine:
+    return FakeMachine(options={"Safety Delay": _SAFETY_DELAY})
+
+
+def _warnings(machine: FakeMachine) -> list[str]:
+    return [msg for msg, level in machine.logs if level == logging.WARNING]
+
+
+async def test_buy_already_full_no_clicks(monkeypatch):
+    """Potion charge already at max: nothing is clicked or pressed."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 10
-    client.stats.potion_charge.return_value = 10
-    click_mock = AsyncMock()
-    click_patch = patch_helper("click_by_path", new=click_mock)
+    shop = _PotionShop(client, charge=10)
 
-    with click_patch, _SLEEP:
-        await hp._buy_potions_for_client(_machine(), client, 1)
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
 
-    click_mock.assert_not_called()
+    assert (shop.xs, shop.fills, shop.buys, shop.exits) == (0, 0, 0, 0)
 
 
-async def test_buy_once_to_full():
-    """One purchase brings charge to max — exactly FILL_ALL + BUY clicked once each."""
+async def test_buy_once_to_full(monkeypatch):
+    """One purchase brings the charge to max: Fill All and Buy once each, then Exit."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 2
-    # charge_before(iter1)=1, charge_after(iter1)=2, charge_before(iter2)=2 → full, break.
-    client.stats.potion_charge.side_effect = [1, 2, 2]
+    shop = _PotionShop(client, charge=1)
+    machine = _shopper()
 
-    click_mock = AsyncMock()
-    click_patch = patch_helper("click_by_path", new=click_mock)
-    vis_patch = patch_helper(
-        "is_visible_by_path",
-        new=AsyncMock(
-            side_effect=[
-                True,  # open check: shop is open
-                False,  # close loop: exits immediately (shop already closed)
-            ]
-        ),
-    )
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(machine, client, 1)
 
-    with click_patch, vis_patch, _SLEEP:
-        await hp._buy_potions_for_client(_machine(), client, 1)
-
-    # click_by_path called for FILL_ALL and BUY (2 calls total).
-    assert click_mock.call_count == 2
+    assert shop.charge == 10
+    assert (shop.xs, shop.fills, shop.buys, shop.exits) == (0, 1, 1, 1)
+    assert _warnings(machine) == []
 
 
-async def test_buy_stops_on_unchanged_charge():
-    """If charge doesn't increase after purchase (out of gold), loop breaks."""
+async def test_buy_stops_on_unchanged_charge(monkeypatch):
+    """Clicks that landed and bought nothing (out of gold) stop the purchase, saying so."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 10
-    # charge_before=5, charge_after=5 — no change
-    client.stats.potion_charge.side_effect = [5, 5]
+    shop = _PotionShop(client, charge=5, gold=0)
+    machine = _shopper()
 
-    click_mock = AsyncMock()
-    click_patch = patch_helper("click_by_path", new=click_mock)
-    vis_patch = patch_helper(
-        "is_visible_by_path",
-        new=AsyncMock(
-            side_effect=[
-                True,  # open check
-                False,  # close loop exits
-            ]
-        ),
-    )
-
-    machine = _machine()
-    with click_patch, vis_patch, _SLEEP:
+    with shop.patched(monkeypatch, timeout=0.2):
         await hp._buy_potions_for_client(machine, client, 3)
 
-    # Tried once (FILL_ALL + BUY), then stopped, saying so: the node still reports SUCCESS.
-    assert click_mock.call_count == 2
-    assert [msg for msg, level in machine.logs if level == logging.WARNING] == [
-        "Player 3's potion purchase bought nothing (5/10); gold may have run out"
-    ]
+    assert shop.charge == 5
+    assert shop.buys > 1  # Buy was sent again while the charge stayed put, and spent nothing
+    assert shop.fills == shop.buys  # each one after Fill All
+    assert shop.exits == 1
+    assert _warnings(machine) == ["Player 3's potion purchase bought nothing (5/10); gold may have run out"]
 
 
-async def test_buy_reopens_shop_if_closed_at_start_of_iteration():
-    """If shop is closed at the top of a buy loop, sends X to re-open it."""
+async def test_buy_reopens_shop_if_closed_at_start_of_iteration(monkeypatch):
+    """A shop closed before the first purchase is opened again with X, then bought from."""
     client = FakeClient()
-    client.stats.potion_max.return_value = 10
-    # charge_before=5, charge_after=5 — stops after one attempt
-    client.stats.potion_charge.side_effect = [5, 5]
+    shop = _PotionShop(client, charge=5, open_=False)
 
-    click_patch = patch_helper("click_by_path", new=AsyncMock())
-    vis_patch = patch_helper(
-        "is_visible_by_path",
-        new=AsyncMock(
-            side_effect=[
-                False,  # open check: shop closed → triggers send_key(X) + wait_until
-                True,  # wait_until re-open: done
-                False,  # close loop exits
-            ]
-        ),
-    )
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
 
-    with (
-        click_patch,
-        vis_patch,
-        _SLEEP,
-        patch.object(hp, "SHOP_OPEN_TIMEOUT", 0.01),
-        patch.object(hp, "POLL_INTERVAL", 0),
-    ):
-        await hp._buy_potions_for_client(_machine(), client, 1)
+    assert shop.xs == 1
+    assert shop.charge == 10
 
-    x_presses = [c for c in client.send_key.call_args_list if c.args[0] == Keycode.X]
-    assert len(x_presses) >= 1
+
+async def test_a_dropped_x_is_pressed_again_until_the_shop_shows(monkeypatch):
+    """One X press used to be all: a dropped one left the shop shut, and Fill All and Buy clicked nothing."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=5, open_=False, dropped_x=1)
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
+
+    assert shop.xs == 2
+    assert shop.charge == 10
+
+
+async def test_a_shop_that_never_opens_again_buys_nothing_and_says_why(monkeypatch):
+    client = FakeClient()
+    shop = _PotionShop(client, charge=5, open_=False, dropped_x=float("inf"))
+    machine = _shopper()
+
+    with shop.patched(monkeypatch, timeout=0.2):
+        await hp._buy_potions_for_client(machine, client, 2)
+
+    assert shop.xs > 1
+    assert (shop.fills, shop.buys) == (0, 0)
+    assert _warnings(machine) == ["Player 2's potion shop did not open again (5/10); it buys no more this trip"]
+
+
+async def test_a_partial_purchase_opens_the_shop_again_for_the_next(monkeypatch):
+    """Gold for 4 of the 9 missing: buy them, open the shop again, and stop when nothing more is bought."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=1, gold=4)
+    machine = _shopper()
+
+    with shop.patched(monkeypatch, timeout=0.2):
+        await hp._buy_potions_for_client(machine, client, 1)
+
+    assert shop.charge == 5
+    assert shop.xs == 1
+    assert shop.fills == shop.buys > 2
+    assert shop.exits == 2
+    assert _warnings(machine) == ["Player 1's potion purchase bought nothing (5/10); gold may have run out"]
+
+
+async def test_a_dropped_fill_all_is_clicked_again_before_the_next_buy(monkeypatch):
+    """A Buy with Fill All unselected buys nothing; the next attempt selects it and buys."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=2, dropped_fill=1)
+    machine = _shopper()
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(machine, client, 1)
+
+    assert (shop.fills, shop.buys) == (2, 2)
+    assert shop.charge == 10
+    assert shop.exits == 1
+    assert _warnings(machine) == []
+
+
+async def test_a_dropped_buy_is_clicked_again(monkeypatch):
+    """A lost Buy used to send the player back short of potions, logged as out of gold."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=2, dropped_buy=1)
+    machine = _shopper()
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(machine, client, 1)
+
+    assert shop.buys == 2
+    assert shop.charge == 10
+    assert shop.exits == 1
+    assert _warnings(machine) == []
+
+
+async def test_a_slow_charge_is_waited_for_without_a_second_buy(monkeypatch):
+    """Buy spends gold: one that landed is seen in the charge before another could go out."""
+    client = FakeClient()
+    shop = _PotionShop(client, charge=2, slow=_SAFETY_DELAY / 2)
+
+    with shop.patched(monkeypatch):
+        await hp._buy_potions_for_client(_shopper(), client, 1)
+
+    assert shop.buys == 1
+    assert shop.charge == 10
 
 
 # ══════════════════════════════════════════════════════════════════════════════

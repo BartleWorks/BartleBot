@@ -19,6 +19,7 @@ from bartleby.runtime.paths import (
     REALM_GO_TO_BUTTON_PATH,
     REALM_NEXT_PAGE_PATH,
     REALM_PREV_PAGE_PATH,
+    SPELLBOOK_BUTTON_PATH,
     realm_button_path,
     realm_name_path,
 )
@@ -255,6 +256,7 @@ async def test_spellbook_never_opens():
 
     with (
         patch.object(rl, "POLL_INTERVAL", 0),
+        patch.object(rl, "TRIGGER_TIMEOUT", 0.01),
         patch_helper("click_by_path", new=AsyncMock()),
         patch_helper("poll_until", new=AsyncMock(return_value=False)),
     ):
@@ -311,6 +313,7 @@ async def test_next_realm_spellbook_never_opens():
 
     with (
         patch.object(rl, "POLL_INTERVAL", 0),
+        patch.object(rl, "TRIGGER_TIMEOUT", 0.01),
         patch_helper("click_by_path", new=AsyncMock()),
         patch_helper("poll_until", new=AsyncMock(return_value=False)),
     ):
@@ -322,19 +325,34 @@ async def test_next_realm_spellbook_never_opens():
 async def test_realm_panel_never_opens():
     """FAILURE when the realm panel does not open after navigating to it."""
     client = FakeClient()
+    spellbook = {"open": False}
 
-    # poll_until calls in order:
-    # 1. SPELLBOOK_PREFERENCES_TAB visible → True (spellbook opened)
-    # 2. SPELLBOOK_REALMS_BUTTON visible   → True (not a failure gate in the code)
-    # 3. REALM_CURRENT_NAME visible        → False (realm panel didn't open) → FAILURE
+    # The spellbook opens and the Preferences page shows, but the realm panel never does.
+    async def visible(_client, path):
+        if path == nh.DECK_CONFIGURATION_PATH:
+            return spellbook["open"]
+        if path == REALM_CURRENT_NAME_PATH:
+            return False
+        return spellbook["open"]
+
+    async def click(_client, path):
+        if path == SPELLBOOK_BUTTON_PATH:
+            spellbook["open"] = not spellbook["open"]
+        elif path == BACKPACK_CLOSE_BUTTON_PATH:
+            spellbook["open"] = False
+        return True
+
     with (
-        patch.object(rl, "POLL_INTERVAL", 0),
-        patch_helper("click_by_path", new=AsyncMock()),
-        patch_helper("poll_until", new=AsyncMock(side_effect=[True, True, False])),
+        patch.object(rl, "POLL_INTERVAL", 0.001),
+        patch.object(rl, "TRIGGER_TIMEOUT", 0.05),
+        patch_helper("is_visible_by_path", new=AsyncMock(side_effect=visible)),
+        patch_helper("is_enabled_by_path", new=AsyncMock(return_value=True)),
+        patch_helper("click_by_path", new=AsyncMock(side_effect=click)) as clicked,
     ):
         result = await cr._to_next_realm(FakeMachine(), client, 3, 5, 0.0)
 
     assert result == "FAILURE"
+    assert clicked.await_args.args[1] == BACKPACK_CLOSE_BUTTON_PATH  # the spellbook is closed again
 
 
 async def test_realm_hop_timeout():
@@ -679,7 +697,11 @@ async def test_next_realm_mode_needs_no_favorite_realm():
 
 
 async def test_next_realm_mode_fails_if_any_client_fails():
-    with patch.object(cr, "_to_next_realm", new=AsyncMock(side_effect=["SUCCESS", "FAILURE"])):
+    # The leader's new realm is then read from a spellbook the fake client never opens.
+    with (
+        patch.object(cr, "_to_next_realm", new=AsyncMock(side_effect=["SUCCESS", "FAILURE"])),
+        patch.object(rl, "TRIGGER_TIMEOUT", 0.01),
+    ):
         result = await cr.run(FakeMachine(), [FakeClient(), FakeClient()], {cr.PARAM_USE_FAVORITE_REALM: False})
 
     assert result == "FAILURE"
