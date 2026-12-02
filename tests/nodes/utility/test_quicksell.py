@@ -58,16 +58,19 @@ def _machine(safety_delay: float | None = None, **options) -> FakeMachine:
 
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch):
-    """Every ceiling and poll short, so a test that gives up does so in a fraction of a second."""
+    """Every ceiling and poll short, so a test that gives up does so in about a second.
+
+    Not shorter: at 0.3 s, two clients' sales under a parallel run's load overran a ceiling.
+    """
     set_helper(monkeypatch, "POLL_INTERVAL", 0.001)
     set_helper(monkeypatch, "WINDOW_CLOSE_RETRY_INTERVAL", 0.01)
     set_helper(monkeypatch, "WINDOW_CLOSE_CONFIRM_INTERVAL", 0.001)
     set_helper(monkeypatch, "WINDOW_CLOSE_TIMEOUT", 0.3)
     monkeypatch.setattr(qs, "POLL_INTERVAL", 0.001)
-    monkeypatch.setattr(qs, "BACKPACK_OPEN_TIMEOUT", 0.3)
-    monkeypatch.setattr(qs, "SHOP_OPEN_TIMEOUT", 0.3)
-    monkeypatch.setattr(qs, "TRIGGER_TIMEOUT", 0.3)
-    monkeypatch.setattr(qs, "QUICKSELL_COMPLETE_TIMEOUT", 0.5)
+    monkeypatch.setattr(qs, "BACKPACK_OPEN_TIMEOUT", 1.0)
+    monkeypatch.setattr(qs, "SHOP_OPEN_TIMEOUT", 1.0)
+    monkeypatch.setattr(qs, "TRIGGER_TIMEOUT", 1.0)
+    monkeypatch.setattr(qs, "QUICKSELL_COMPLETE_TIMEOUT", 1.5)
 
 
 # The captions a real sale showed, as the client read them.

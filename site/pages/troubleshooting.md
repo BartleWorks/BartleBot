@@ -114,7 +114,11 @@ BartleBot flees a fight when none of your players can still deal damage, and thr
 
 ## Quicksell didn't sell { #quicksell-didnt-sell }
 
-The [Quicksell](reference/utility.md#quicksell) step ends in FAILURE, with a log line such as "FAILURE: quicksell open button did not appear", and the backpack stays full.
+The [Quicksell](reference/utility.md#quicksell) step ends in FAILURE, with a log line ending "the quicksell window did not open", and the backpack stays full.
+
+!!! info "Coming in the next release"
+
+    Quicksell checks each step took effect before the next. When it can't confirm one, such as a page of your items that didn't turn, it stops with nothing sold, and the log line says "sold nothing" and why.
 
 1. Close whatever is open in that player's game window, such as a dialog or a shop, so the backpack can open.
 2. Raise **Safety Delay** if the connection is slow.

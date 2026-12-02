@@ -87,7 +87,7 @@ This node has no parameters.
 **Returns**
 
 - **SUCCESS**: Nothing was full, or the drops were sold.
-- **FAILURE**: The quicksell window didn't open, or the sale didn't finish.
+- **FAILURE**: The backpack or the quicksell window didn't open, a step before the sale couldn't be confirmed so nothing was sold, or the sale didn't finish.
 
 **Bot options** it adds to the bot's **Options** tab:
 

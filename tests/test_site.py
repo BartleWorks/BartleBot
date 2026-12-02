@@ -415,7 +415,7 @@ def _quoted_messages() -> list[tuple[str, str, str]]:
         (trouble, "fights within", machine),
         (trouble, "consecutive ticks without advancing", machine),
         (trouble, "Reached terminal state", machine),
-        (trouble, "FAILURE: quicksell open button did not appear", _source("bartlebot/nodes/utility/quicksell.py")),
+        (trouble, "the quicksell window did not open", _source("bartlebot/nodes/utility/quicksell.py")),
         (
             guide + "safety.md",
             "This bot sells drops when your backpack is full.",
