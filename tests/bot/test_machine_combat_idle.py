@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from bartleby.runtime import timing
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, Owner
 from bartleby.runtime.paths import COMBAT_AFK_FLEE_PATH, COMBAT_AFK_WINDOW_PATH
 
 from bartlebot.bot.machine import BotMachine, PauseHold
@@ -129,6 +129,42 @@ async def test_the_popup_is_fled_and_the_running_node_gives_way_to_recovery(popu
     assert busy not in popups.fled
     assert node.cancelled == 1
     assert machine.state == "recover"
+
+
+async def test_flee_is_clicked_under_a_combat_lease(popups, monkeypatch):
+    machine, _recover = _machine(_Node())
+    idle = machine.clients[0]
+    popups.up.add(idle)
+    held = []
+
+    async def click(client, path):
+        held.append(machine.arbiter.holder(client))
+        return await popups.click(client, path)
+
+    set_helper(monkeypatch, "click_by_path", click)
+    assert await machine._flee_idle_popups(machine.clients) == [idle]
+    assert [(h.owner, h.detail) for h in held] == [(Owner.COMBAT, "casting")]
+
+
+async def test_an_idle_flee_waits_for_a_round_being_cast(popups):
+    machine, _recover = _machine(_Node())
+    idle = machine.clients[0]
+    popups.up.add(idle)
+    casting, done = asyncio.Event(), asyncio.Event()
+
+    async def round_():
+        async with machine.arbiter.acquire(idle, Owner.COMBAT, detail="casting"):
+            casting.set()
+            await done.wait()
+
+    round_task = asyncio.create_task(round_())
+    await casting.wait()
+    flee = asyncio.create_task(machine._flee_idle_popups(machine.clients))
+    await asyncio.sleep(0.01)
+    assert popups.fled == []
+    done.set()
+    assert await asyncio.wait_for(flee, 1.0) == [idle]
+    await round_task
 
 
 async def test_an_idle_flee_counts_toward_the_flee_limit(popups):

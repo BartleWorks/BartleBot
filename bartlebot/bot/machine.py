@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from bartleby.runtime import run_trace
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, Owner
 from bartleby.runtime.clients import sightings
 from transitions.extensions.asyncio import AsyncMachine
 from wizwalker.errors import ClientClosedError, ExceptionalTimeout, MemoryReadError
@@ -1400,10 +1400,14 @@ class BotMachine:
                 await asyncio.sleep(COMBAT_AFK_POLL_INTERVAL)
 
     async def _flee_idle_popups(self, clients: list) -> list:
-        """Click Flee on every one of *clients* showing "You Are Idle". Returns those it fled."""
+        """Click Flee on every one of *clients* showing "You Are Idle". Returns those it fled.
+
+        Each click is made under ``Owner.COMBAT``, as a fight's own flee is, so it waits for a
+        round still being cast for that player; every step of a round has a time limit.
+        """
         from bartleby.runtime.paths import COMBAT_AFK_FLEE_PATH, COMBAT_AFK_WINDOW_PATH
 
-        from bartlebot.nodes import node_helpers
+        from bartlebot.nodes import combat_runner, node_helpers
 
         shown = await asyncio.gather(
             *[node_helpers.is_visible_by_path(c, COMBAT_AFK_WINDOW_PATH) for c in clients],
@@ -1414,7 +1418,8 @@ class BotMachine:
             if up is not True:
                 continue
             try:
-                clicked = await node_helpers.click_by_path(client, COMBAT_AFK_FLEE_PATH)
+                async with self.arbiter.acquire(client, Owner.COMBAT, detail=combat_runner.CASTING):
+                    clicked = await node_helpers.click_by_path(client, COMBAT_AFK_FLEE_PATH)
             except Exception as exc:
                 self._log_machine(f"Idle popup: Flee could not be clicked on P{slot + 1} ({exc!r})", logging.DEBUG)
                 continue
