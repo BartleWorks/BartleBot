@@ -35,8 +35,11 @@ async def test_a_failure_to_exit_freecam_does_not_stop_the_run():
     await FreecamHarness(exit_freecam)._exit_pre_run_freecam()  # must not raise
 
 
-async def test_exiting_freecam_is_the_first_pre_run_step():
-    """Every later step drives clients, and assumes the camera follows the player."""
+async def test_exiting_freecam_comes_first_of_the_steps_that_press():
+    """Every later step drives clients, and assumes the camera follows the player.
+
+    Only the games' sizes come back before it, so it presses on a game at its launch size.
+    """
     calls: list[str] = []
 
     async def record(name, result=None):
@@ -44,6 +47,7 @@ async def test_exiting_freecam_is_the_first_pre_run_step():
         return result
 
     harness = SimpleNamespace(
+        _give_back_sizes=lambda: record("sizes"),
         _exit_pre_run_freecam=lambda: record("freecam"),
         _decks=SimpleNamespace(apply_pre_run_decks=lambda: record("decks")),
         _form_pre_run_group=lambda: record("group"),
@@ -52,4 +56,4 @@ async def test_exiting_freecam_is_the_first_pre_run_step():
 
     await Run._run_pre_run_setup(harness)
 
-    assert calls == ["freecam", "decks", "group", "ports"]
+    assert calls == ["sizes", "freecam", "decks", "group", "ports"]

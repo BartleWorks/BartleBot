@@ -41,7 +41,7 @@ from bartlebot.settings_manager import SettingsManager
 if TYPE_CHECKING:
     pass
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,7 @@ class Run:
         arbiter: Arbiter,
         on_run_starting: Callable[[], None],
         on_run_ended: Callable[[], None],
+        give_back_sizes: Callable[[], Awaitable[None]],
     ) -> None:
         self._window = window
         self._client_manager = client_manager
@@ -88,6 +89,9 @@ class Run:
         # The controller's own part at either end: the hotkeys off for the run, and back by focus after.
         self._on_run_starting = on_run_starting
         self._on_run_ended = on_run_ended
+        # Every game back at its launch size before anything presses (Stage 3 of #301): the
+        # bot library has only ever run at the sizes users launch at. ``controller/resizing.py``.
+        self._give_back_sizes = give_back_sizes
         self._current_machine: BotMachine | None = None
 
         # Long-lived asyncio task — held here to prevent GC (event loop keeps weak refs only).
@@ -488,7 +492,12 @@ class Run:
         should degrade the run, not cancel it. None of them may show a blocking dialog
         either — this runs inside the _start_bot asyncio task, where a modal .exec()
         deadlocks the qasync loop under Python 3.13 (see CLAUDE.md).
+
+        Every game shrunk to its tile while editing is given its launch size back first, so
+        every step after it presses on a game at the size it launched at.
         """
+        with run_trace.span("pre_run.sizes"):
+            await self._give_back_sizes()
         with run_trace.span("pre_run.freecam"):
             await self._exit_pre_run_freecam()
         with run_trace.span("pre_run.decks"):
