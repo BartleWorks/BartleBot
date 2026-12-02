@@ -11,7 +11,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, Owner
 from bartleby.runtime.combat import fight as core_fight
 
 from bartlebot.bot.machine import BotMachine
@@ -236,3 +236,59 @@ async def test_a_relog_node_sees_a_fresh_login_and_any_other_node_forgets_it():
     await _finish(machine, task)
 
     assert seen == {"relog": True, "next": False}
+
+
+class _LeasingNode:
+    """A node whose first run holds a HOTKEY lease on its client until something takes it."""
+
+    def __init__(self, client):
+        self.client = client
+        self.runs = 0
+        self.holding = asyncio.Event()
+
+    async def __call__(self, machine, _clients, _params):
+        self.runs += 1
+        if self.runs == 1:
+            async with machine.arbiter.acquire(self.client, Owner.HOTKEY, detail="step"):
+                self.holding.set()
+                await asyncio.sleep(10)
+        return "SUCCESS"
+
+
+async def _take(machine: BotMachine, client, owner: Owner) -> None:
+    async with machine.arbiter.acquire(client, owner, detail="taking"):
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("owner", [Owner.COMBAT, Owner.RECOVERY])
+async def test_a_step_a_fight_or_recovery_takes_runs_its_node_again_without_its_failure_edge(owner):
+    """A Preempted reaching the loop is handled as ambient combat's cancel is (Stage 4 of #301)."""
+    client = FakeClient()
+    node = _LeasingNode(client)
+    machine, transitions = _machine(node, clients=[client])
+    task = asyncio.create_task(machine.run())
+    await node.holding.wait()
+
+    await _take(machine, client, owner)
+    await _until(lambda: machine.state == "b")
+    await _finish(machine, task)
+
+    assert node.runs == 2
+    assert transitions[0] == ("a", "SUCCESS", "b")
+    assert "FAILURE" not in {result for _src, result, _dst in transitions}
+
+
+async def test_a_step_whose_lease_is_revoked_mid_run_is_the_nodes_failure():
+    """Only a fight or a recovery taking the client runs the node again: anything else that ends its lease is its failure."""
+    client = FakeClient()
+    node = _LeasingNode(client)
+    machine, transitions = _machine(node, clients=[client])
+    task = asyncio.create_task(machine.run())
+    await node.holding.wait()
+
+    await machine.arbiter.revoke(client)
+    await _until(lambda: bool(transitions))
+    await _finish(machine, task)
+
+    assert transitions[0] == ("a", "FAILURE", "b")
+    assert node.runs == 1

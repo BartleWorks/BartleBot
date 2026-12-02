@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from bartleby.runtime import run_trace
-from bartleby.runtime.arbiter import Arbiter, Owner
+from bartleby.runtime.arbiter import Arbiter, LeaseLost, Owner, Preempted
 from bartleby.runtime.clients import sightings
 from transitions.extensions.asyncio import AsyncMachine
 from wizwalker.errors import ClientClosedError, ExceptionalTimeout, MemoryReadError
@@ -893,6 +893,25 @@ class BotMachine:
                         self._no_match_count = 0
                         self._consecutive_same_state_count = 0
                         continue
+                    self.last_result = "FAILURE"
+                except LeaseLost as lost:
+                    if self._stop_flag.is_set():
+                        break  # the stop's own revoke: the node ends with the run
+                    if isinstance(lost, Preempted) and lost.by >= Owner.COMBAT:
+                        # A fight or a recovery took a client from the node's step, as ambient
+                        # combat's cancel takes the node: no result and no transition, and the
+                        # state runs again from the start once whoever took it is done.
+                        self._rerunning = True
+                        self._log_machine(
+                            f"State {self._fmt_state(state_id)} interrupted ({lost}); it runs again afterwards",
+                            logging.INFO,
+                        )
+                        continue
+                    self._log_machine(
+                        f"Node in state {self._fmt_state(state_id)} lost a client it held ({lost});"
+                        " counting it as a FAILURE",
+                        logging.WARNING,
+                    )
                     self.last_result = "FAILURE"
                 except Exception:
                     logger.exception("Node execution failed in state %s", self._fmt_state(state_id))
