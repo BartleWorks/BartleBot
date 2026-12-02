@@ -11,7 +11,7 @@ from bartleby.qt.combat.deck_link import DeckClientLink
 from bartleby.qt.dialogs.first_run_dialog import FirstRunDialog, FirstRunPage
 from bartleby.qt.global_hotkeys import ID_BASE_SPEED_AUTHORING, GlobalHotkeys
 from bartleby.qt.logo import install_app_icon, refresh_taskbar_icon
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, Owner
 from bartleby.runtime.clients.install_location import apply_install
 from bartleby.runtime.clients.wizwalker_cache import apply_cache_dir
 from bartleby.runtime.launcher.launch_profile import restore_game_prefs, restore_ui_size
@@ -151,14 +151,20 @@ class AppController(QObject):
         self._templates = Templates(self._window, self._documents, self._roots)
         # Share files: Export, and Import from a menu, a drop or a later launch.
         self._sharing = Sharing(self._window, self._documents, self._app, is_running=lambda: self._run.is_running)
-        # Deck import and apply, from the Combat tab and the dialog, and before a run.
-        self._decks = Decks(self._window, self._client_manager, self._documents)
-        self._window.set_auto_select_driver(self._client_manager.drive_client_in)
-
         # The app's one arbiter (Stage 2 of #301): every lease on a client, a run's and the
         # authoring tools', is taken on it, so no two of them press on one client at once.
         # A client that unhooks is forgotten on it (clients/gone_clients.py).
         self._arbiter = Arbiter()
+        # Deck import and apply, from the Combat tab and the dialog, and before a run. One from
+        # the tab or the dialog holds its client for its clicks, so no resize lands among them.
+        self._decks = Decks(
+            self._window,
+            self._client_manager,
+            self._documents,
+            hold=lambda client, detail: self._arbiter.acquire(client, Owner.HOTKEY, detail=detail),
+        )
+        self._window.set_auto_select_driver(self._client_manager.drive_client_in)
+
         # Running games that follow their tiles while no bot runs (Stage 3 of #301), by DISPLAY
         # leases on the same arbiter. A client that goes is forgotten by its resizer first.
         self._resizing = Resizing(

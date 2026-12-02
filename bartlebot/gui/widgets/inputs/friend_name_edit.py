@@ -16,6 +16,7 @@ run-time code consults it, so a suggestion can never decide where a bot teleport
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable
 
@@ -29,6 +30,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from bartlebot.clients import authoring_tools
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +130,9 @@ class FriendNameEdit(QWidget):
         """Read one client's online friends and offer them as a menu.
 
         Opening the list moves the game's own UI, so this only ever runs from an
-        explicit button press, never when the panel is merely shown.
+        explicit button press, never when the panel is merely shown. It holds the client
+        for its clicks, as the authoring tools' presses do (``AuthoringTools.hold``), so a
+        game resizing to follow its tile waits for it (Stage 3 of #301).
         """
         from bartlebot.nodes import node_helpers  # noqa: PLC0415 - heavy import, only needed on demand
 
@@ -135,10 +140,13 @@ class FriendNameEdit(QWidget):
         if idx >= len(clients):
             return
         client = clients[idx]
+        tools = authoring_tools.current()
+        held = tools.hold(client, "friends list") if tools is not None else contextlib.nullcontext()
         try:
-            async with client.mouse_handler:
-                names = await node_helpers.list_online_friends(client)
-            await node_helpers.close_friends_list(client)
+            async with held:
+                async with client.mouse_handler:
+                    names = await node_helpers.list_online_friends(client)
+                await node_helpers.close_friends_list(client)
         except Exception as exc:
             logger.debug("Could not read the friends list", exc_info=True)
             self._tell_later(f"Could not read the friends list: {exc}")

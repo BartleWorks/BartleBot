@@ -12,6 +12,7 @@ went on with changes or failed, and none when every deck went on clean.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -33,8 +34,20 @@ class DeckJobHarness(Decks):
         client_manager.clients = clients
         documents = MagicMock(loaded_config=MagicMock(id="bot-1"))
         documents.on_config_changed = MagicMock()
-        super().__init__(MagicMock(), client_manager, documents)
+        super().__init__(MagicMock(), client_manager, documents, hold=self._held)
         self.notices: list[tuple[str, str, bool]] = []
+        #: Each lease taken, as (client, detail), and whether the work ran inside it.
+        self.holds: list[tuple[object, str]] = []
+        self.holding: set[object] = set()
+
+    @contextlib.asynccontextmanager
+    async def _held(self, client, detail: str):
+        self.holds.append((client, detail))
+        self.holding.add(client)
+        try:
+            yield
+        finally:
+            self.holding.discard(client)
 
     def _show_deck_notice(self, title: str, body: str, *, warn: bool) -> None:
         self.notices.append((title, body, warn))
@@ -480,3 +493,60 @@ async def test_a_dialog_that_closed_before_the_answer_does_not_break_the_job(str
 
     harness.import_deck_for_dialog(1, closed)
     await harness._deck_task  # no raise
+
+
+# ---------------------------------------------------------------------------
+# The lease (Stage 3 of #301)
+# ---------------------------------------------------------------------------
+
+
+async def test_an_import_reads_the_deck_while_it_holds_its_client(strategy, monkeypatch):
+    import bartlebot.controller.decks as deck_module  # noqa: PLC0415
+
+    harness = DeckJobHarness(["c1"])
+    seen = []
+
+    async def _read(client):
+        seen.append(client in harness.holding)
+        return _preset(1)
+
+    monkeypatch.setattr(deck_module, "read_deck", _read)
+
+    await harness._read_slot_deck(1, "c1")
+
+    assert harness.holds == [("c1", "deck import")]
+    assert seen == [True]
+
+
+async def test_an_apply_builds_the_deck_while_it_holds_its_client(monkeypatch):
+    import bartlebot.controller.decks as deck_module  # noqa: PLC0415
+
+    harness = DeckJobHarness(["c1"])
+    seen = []
+
+    async def _apply(client, deck, slot=None):
+        seen.append(client in harness.holding)
+        return DeckApplyReport()
+
+    monkeypatch.setattr(deck_module, "apply_deck", _apply)
+
+    await harness._apply_slot_deck(1, "c1", _deck())
+
+    assert harness.holds == [("c1", "deck apply")]
+    assert seen == [True]
+
+
+async def test_a_job_whose_client_is_taken_says_so(monkeypatch):
+    """Auto-combat's round, or a stop, ends the lease part-way: the user is told why, not 'see the log'."""
+    from bartleby.runtime.arbiter import Owner, Preempted  # noqa: PLC0415
+
+    import bartlebot.controller.decks as deck_module  # noqa: PLC0415
+
+    async def _apply(client, deck, slot=None):
+        raise Preempted(Owner.COMBAT)
+
+    monkeypatch.setattr(deck_module, "apply_deck", _apply)
+
+    reason = await DeckJobHarness(["c1"])._apply_slot_deck(1, "c1", _deck())
+
+    assert reason == deck_module._DECK_TAKEN
