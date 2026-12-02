@@ -419,6 +419,9 @@ async def test_a_menu_already_open_is_not_pressed_on(_fast_polls):
     assert _presses(client) == 0
 
 
+# A known flake (#368): fails under -n auto load, and passes alone.
+# See tests/CLAUDE.md, "Known flakes are marked".
+@pytest.mark.flaky(reruns=2)
 async def test_presses_stop_at_menu_timeout(_fast_polls):
     client = FakeClient()
     menu = _Menu(client, dropped=100)

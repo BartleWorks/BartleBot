@@ -67,6 +67,6 @@ An app setting changes every bot that leaves the option to it, from the next run
 | **Combat** | the Default Duel Strategies for solo and team fights, and recording combat decisions to the log |
 | **Canvas** and **Authoring** | the bot canvas and the tools for making bots |
 | **Theme** | the colors |
-| **Game** | your accounts and launch profiles, the game's resolution, **Automatically select a character**, and **Disable quick friend teleport** |
+| **Game** | your accounts and launch profiles, the game's resolution, **Automatically select a character**, **Disable quick friend teleport**, and [**Resize running games**](accounts-clients-and-realms.md#let-games-shrink-to-fit) |
 
 Setup asks for the most important of these the first time BartleBot opens. To go through it again, open **File › Set up BartleBot…**.

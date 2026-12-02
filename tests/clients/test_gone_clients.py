@@ -114,3 +114,23 @@ async def test_a_client_rehooked_before_the_run_ends_is_not_forgotten():
 
     assert arbiter.holder(b) is not None
     await _drop(holder)
+
+
+async def test_the_resizer_forgets_a_gone_client_before_the_arbiter_does():
+    """Its worker may wait on the client's slot, and one forgotten first would never wake it."""
+    a, b = FakeClient(), FakeClient()
+    arbiter = Arbiter(make_input=_Keys)
+    order = []
+
+    async def resizer_forget(client):
+        order.append(("resizer", client.window_handle, client.window_handle in _slots(arbiter)))
+
+    gone = GoneClients(arbiter, run_active=lambda: False, forget_first=resizer_forget)
+    await gone.clients_changed([a, b])
+    holder = await _held(arbiter, b)
+
+    await gone.clients_changed([a])
+
+    assert order == [("resizer", b.window_handle, True)]
+    assert b.window_handle not in _slots(arbiter)
+    await _drop(holder)

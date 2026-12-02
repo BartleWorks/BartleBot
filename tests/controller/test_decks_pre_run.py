@@ -25,7 +25,13 @@ class PreRunDeckHarness(Decks):
     def __init__(self, clients: list) -> None:
         client_manager = MagicMock()
         client_manager.clients = clients
-        super().__init__(MagicMock(), client_manager, MagicMock(loaded_config=MagicMock(id="bot-1")))
+        super().__init__(
+            MagicMock(), client_manager, MagicMock(loaded_config=MagicMock(id="bot-1")), hold=self._no_lease
+        )
+
+    @staticmethod
+    def _no_lease(client, detail):
+        raise AssertionError(f"the pre-run apply took a lease ({detail}): it leases from Stage 5 of #301")
 
 
 @pytest.fixture

@@ -390,6 +390,7 @@ class MainWindow(QMainWindow):
         self._end_launch = None
         self._launch_progress = None
         self._dismiss_launch_fn = None
+        self._settle_launch = None
 
         # Wire placeholder quick-launch signals
         self._game_view_panel.launch_account_requested.connect(
@@ -1126,7 +1127,7 @@ class MainWindow(QMainWindow):
     def auto_select_driver(self):
         return self._auto_select_driver
 
-    def set_launch_registrar(self, begin, end, progress=None, dismiss=None) -> None:
+    def set_launch_registrar(self, begin, end, progress=None, dismiss=None, settle=None) -> None:
         """Supply the pair that opens and closes a launch for a set of accounts.
 
         Injected alongside the driver, and for the same reason — both the slot ordering and
@@ -1142,12 +1143,15 @@ class MainWindow(QMainWindow):
         *progress* is the third: what the launcher calls as each account moves between the
         stages of its launch, so a pending tile can say which one it is in rather than only
         that it is in one. *dismiss* clears a launch that failed, which nothing else does:
-        a failed attempt is kept open on purpose so its tile can keep saying so.
+        a failed attempt is kept open on purpose so its tile can keep saying so. *settle* is
+        awaited once a launch is open and before it writes the game's settings: a game resizing
+        writes its size into the same ``preferences.xml`` (``controller/resizing.py``).
         """
         self._begin_launch = begin
         self._end_launch = end
         self._launch_progress = progress
         self._dismiss_launch_fn = dismiss
+        self._settle_launch = settle
 
     def _open_launch(self, usernames: list[str], resolution: tuple[int, int]) -> list[str]:
         """Claim slots for *usernames*, launching at *resolution*, returning the ones not already launching.
@@ -1160,6 +1164,11 @@ class MainWindow(QMainWindow):
         if self._begin_launch is None:
             return list(usernames)
         return self._begin_launch(usernames, resolution)
+
+    async def _settled_for_launch(self) -> None:
+        """Wait for whatever the registrar's *settle* waits for, before a launch writes the game's settings."""
+        if self._settle_launch is not None:
+            await self._settle_launch()
 
     def _close_launch(self, usernames: list[str]) -> None:
         """Release the launches opened by ``_open_launch``. Always from a ``finally``."""
@@ -1216,6 +1225,7 @@ class MainWindow(QMainWindow):
                 return
             try:
                 self._game_view_panel.set_launch_profile(profile_name)
+                await self._settled_for_launch()
                 await launch_profile(
                     profile_name,
                     drive=self.auto_select_driver,
@@ -1261,6 +1271,7 @@ class MainWindow(QMainWindow):
                 )
                 return
             try:
+                await self._settled_for_launch()
                 await launch_account(
                     username,
                     password,

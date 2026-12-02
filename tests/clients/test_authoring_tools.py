@@ -689,3 +689,16 @@ async def test_a_walk_by_hand_leases_on_the_apps_arbiter(monkeypatch):
     await _tools([client], arbiter=arbiter).walk_to([client], (1.0, 2.0, 3.0))
 
     assert arbiters == [arbiter]
+
+
+async def test_hold_is_a_hotkey_lease_on_the_app_s_arbiter():
+    """The friend name field's read takes it, so a resize waits and Auto-combat may preempt (Stage 3 of #301)."""
+    client = FakeClient()
+    arbiter = Arbiter()
+    tools = _tools([client], arbiter=arbiter)
+
+    async with tools.hold(client, "friends list"):
+        lease = arbiter.holder(client)
+        assert (lease.owner, lease.detail) == (Owner.HOTKEY, "friends list")
+
+    assert arbiter.holder(client) is None

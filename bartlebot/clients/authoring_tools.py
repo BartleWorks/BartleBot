@@ -426,6 +426,15 @@ class AuthoringTools:
     # Going somewhere: TP to player, and a walk by hand
     # ------------------------------------------------------------------
 
+    def hold(self, client, detail: str):
+        """``Owner.HOTKEY`` on *client*, for a click sequence one of the editor's surfaces sends.
+
+        As the tools' own presses take it, on the app's one arbiter: the friend name field's
+        read of a friends list. A game resizing to follow its tile waits for it, and Auto-combat
+        may take the client from it.
+        """
+        return self._arbiter.acquire(client, Owner.HOTKEY, detail=detail)
+
     async def walk_to(self, clients: list, goal, *, approach: bool = False) -> bool:
         """Walk every one of *clients* to *goal*, as a node's walk would, and say whether all arrived.
 

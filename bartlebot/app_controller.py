@@ -11,7 +11,7 @@ from bartleby.qt.combat.deck_link import DeckClientLink
 from bartleby.qt.dialogs.first_run_dialog import FirstRunDialog, FirstRunPage
 from bartleby.qt.global_hotkeys import ID_BASE_SPEED_AUTHORING, GlobalHotkeys
 from bartleby.qt.logo import install_app_icon, refresh_taskbar_icon
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, Owner
 from bartleby.runtime.clients.install_location import apply_install
 from bartleby.runtime.clients.wizwalker_cache import apply_cache_dir
 from bartleby.runtime.launcher.launch_profile import restore_game_prefs, restore_ui_size
@@ -36,6 +36,7 @@ from bartlebot.content.store_roots import DEV_ENV_VAR, dev_mode
 from bartlebot.content.subgraphs.subgraph_store import SubgraphLibrary
 from bartlebot.controller.decks import Decks
 from bartlebot.controller.documents import Documents
+from bartlebot.controller.resizing import Resizing
 from bartlebot.controller.run import Run
 from bartlebot.controller.sharing import Sharing
 from bartlebot.controller.template_roots import TemplateRoots
@@ -150,15 +151,31 @@ class AppController(QObject):
         self._templates = Templates(self._window, self._documents, self._roots)
         # Share files: Export, and Import from a menu, a drop or a later launch.
         self._sharing = Sharing(self._window, self._documents, self._app, is_running=lambda: self._run.is_running)
-        # Deck import and apply, from the Combat tab and the dialog, and before a run.
-        self._decks = Decks(self._window, self._client_manager, self._documents)
-        self._window.set_auto_select_driver(self._client_manager.drive_client_in)
-
         # The app's one arbiter (Stage 2 of #301): every lease on a client, a run's and the
         # authoring tools', is taken on it, so no two of them press on one client at once.
         # A client that unhooks is forgotten on it (clients/gone_clients.py).
         self._arbiter = Arbiter()
-        self._gone_clients = GoneClients(self._arbiter, run_active=lambda: self._run.is_running)
+        # Deck import and apply, from the Combat tab and the dialog, and before a run. One from
+        # the tab or the dialog holds its client for its clicks, so no resize lands among them.
+        self._decks = Decks(
+            self._window,
+            self._client_manager,
+            self._documents,
+            hold=lambda client, detail: self._arbiter.acquire(client, Owner.HOTKEY, detail=detail),
+        )
+        self._window.set_auto_select_driver(self._client_manager.drive_client_in)
+
+        # Running games that follow their tiles while no bot runs (Stage 3 of #301), by DISPLAY
+        # leases on the same arbiter. A client that goes is forgotten by its resizer first.
+        self._resizing = Resizing(
+            self._window.game_view,
+            self._arbiter,
+            clients=lambda: self._client_manager.clients,
+            enabled=lambda: SettingsManager.instance().resize_clients,
+        )
+        self._gone_clients = GoneClients(
+            self._arbiter, run_active=lambda: self._run.is_running, forget_first=self._resizing.forget
+        )
 
         # The authoring utilities (#81): Bar A's buttons, and the hotkeys that fire them
         # from inside a game window. See bartlebot.clients.authoring_tools and gui.global_hotkeys.
@@ -177,10 +194,11 @@ class AppController(QObject):
         self._slot_hotkeys = GlobalHotkeys(self._on_slot_hotkey, id_base=ID_BASE_SPEED_AUTHORING)
         self._app.installNativeEventFilter(self._slot_hotkeys)
         self._window.set_launch_registrar(
-            self._client_manager.begin_launch,
-            self._client_manager.end_launch,
+            self._begin_launch,
+            self._end_launch,
             self._client_manager.report_launch_stage,
             self._client_manager.dismiss_launch,
+            settle=self._resizing.settle_for_launch,
         )
         # The bot run: the checks before it, the pre-run setup, and the machine's callbacks.
         self._run = Run(
@@ -191,8 +209,9 @@ class AppController(QObject):
             self._authoring,
             self._flee_marks,
             arbiter=self._arbiter,
-            on_run_starting=self._disarm_hotkeys,
+            on_run_starting=self._on_run_starting,
             on_run_ended=self._on_run_ended,
+            give_back_sizes=self._resizing.give_back_all,
         )
         self._wire()
         self._window.show()
@@ -456,6 +475,7 @@ class AppController(QObject):
         w.game_view.game_focus_changed.connect(self._on_game_focus_changed)
         w.bot_canvas.mode_changed.connect(lambda _mode: self._refresh_slot_keys())
         w.settings_applied.connect(self._apply_authoring_settings)
+        w.settings_applied.connect(self._resizing.follow_setting)
         self._refresh_authoring_bar()
 
         # Quit gate: the window asks before it closes, because closing it destroys every
@@ -568,6 +588,8 @@ class AppController(QObject):
         try:
             # Before the unhook, which is the last moment a boosted speed can be written back.
             await self._authoring.shutdown()
+            # The same for each game's own size, all at once (controller/resizing.py).
+            await self._resizing.give_back_all()
             survivors = await self._client_manager.shutdown(close_windows=close_windows)
             if survivors:
                 logger.warning(
@@ -603,6 +625,23 @@ class AppController(QObject):
         game_view = self._window.game_view
         source = game_view.focused_hwnd or game_view.last_focused_hwnd
         asyncio.ensure_future(self._authoring.perform(AuthoringAction(action), source))
+
+    def _on_run_starting(self) -> None:
+        """A run is starting: the hotkeys go off, and no game is resized until it ends."""
+        self._disarm_hotkeys()
+        self._resizing.run_starting()
+
+    def _begin_launch(self, usernames: list[str], resolution: tuple[int, int] | None = None) -> list[str]:
+        """Open a launch for *usernames* (``ClientManager.begin_launch``); one accepted holds resizing until it ends."""
+        accepted = self._client_manager.begin_launch(usernames, resolution)
+        if accepted:
+            self._resizing.launch_started()
+        return accepted
+
+    def _end_launch(self, usernames: list[str]) -> None:
+        """Close a launch the window opened, which only an accepted one is."""
+        self._client_manager.end_launch(usernames)
+        self._resizing.launch_ended()
 
     def _disarm_hotkeys(self) -> None:
         """A run is starting: no hotkey reaches the game until it ends, when focus decides again."""
@@ -680,14 +719,16 @@ class AppController(QObject):
         self._refresh_slot_keys()
 
     async def _unhook_client(self, idx: int) -> None:
-        """Unhook one client, after giving it back its own speed and stopping its fight."""
+        """Unhook one client, after giving it back its own speed and size and stopping its fight."""
         clients = self._client_manager.clients
         if 0 <= idx < len(clients):
             await self._authoring.release(clients[idx])
+            await self._resizing.give_back(clients[idx])
         await self._client_manager.unhook_client(idx)
 
     async def _unhook_all(self) -> None:
         await self._authoring.shutdown()
+        await self._resizing.give_back_all()
         await self._client_manager.unhook_all()
 
     # ------------------------------------------------------------------
@@ -831,11 +872,13 @@ class AppController(QObject):
 
     def _on_run_ended(self) -> None:
         self._on_game_focus_changed(self._window.game_view.focused_hwnd)
+        self._resizing.run_ended()
         # The run has revoked its leases; the clients it lost can be forgotten now.
         asyncio.ensure_future(self._gone_clients.run_ended())
 
     def _on_clients_changed(self, clients: list) -> None:
         asyncio.ensure_future(self._gone_clients.clients_changed(clients))
+        self._resizing.clients_changed(clients)
         for client in clients:
             if client.window_handle not in self._walk_warmed:
                 # Its first walk then starts at once (nodes/walking.py, warm_lookups).

@@ -63,6 +63,7 @@ class _GeneralSettings(BaseModel):
     auto_select_character: bool = True
     relog_interval_hours: float = 4.0
     disable_quick_friend_teleport: bool = True
+    resize_clients: bool = False
     default_friend_name: str = ""
     favorite_realm: str = ""
     show_option_descriptions: bool = False
@@ -194,6 +195,9 @@ _DEFAULTS: dict[str, Any] = {
         "auto_select_character": True,
         "relog_interval_hours": 4.0,
         "disable_quick_friend_teleport": True,
+        # Live client resize while no bot runs (Stage 3 of #301): off until it has been tried
+        # on more machines than ours.
+        "resize_clients": False,
         "default_friend_name": "",
         "favorite_realm": "",
         "show_option_descriptions": False,
@@ -723,6 +727,15 @@ class SettingsManager:
     @auto_select_character.setter
     def auto_select_character(self, value: bool) -> None:
         self.set_general("auto_select_character", bool(value))
+
+    @property
+    def resize_clients(self) -> bool:
+        """Whether running games follow their tiles' size while no bot runs (``controller/resizing.py``)."""
+        return bool(self.get_general("resize_clients", default=False))
+
+    @resize_clients.setter
+    def resize_clients(self, value: bool) -> None:
+        self.set_general("resize_clients", bool(value))
 
     @property
     def disable_quick_friend_teleport(self) -> bool:

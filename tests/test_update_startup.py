@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from bartleby.qt.title_bar.title_bar import TitleBar
 from bartleby.runtime.arbiter import Arbiter
@@ -45,6 +45,7 @@ class _Controller(QObject):
             arbiter=Arbiter(),
             on_run_starting=lambda: None,
             on_run_ended=lambda: None,
+            give_back_sizes=AsyncMock(),
         )
 
 

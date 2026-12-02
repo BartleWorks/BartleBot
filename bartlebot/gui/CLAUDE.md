@@ -340,6 +340,24 @@ Every test's `%APPDATA%` is a first run, so `tests/conftest.py` makes
 `FirstRunDialog.exec` fail the test that calls it. Drive the dialog by its buttons, as
 its tests do.
 
+## Games follow their tiles only while no bot runs
+
+With Settings › Game's *Resize running games* on (Stage 3 of #301), the game view places its
+tiles by rung, and a game whose tile is too small for it is resized down, and back up as room
+comes, never past its launch size. `controller/resizing.py` is the crossing between core's
+`GameView` and `ClientResizer`; core's `docs/WINDOW_SIZING.md`, *BartleBot's answers*, has the
+rules. What the GUI has to keep:
+
+- **Only `Resizing` calls `GameView.set_layout`.** A run or a launch batch holds resizing by
+  placing the tiles as with the row off, and a second caller would undo the hold, or put the
+  floor back while a run needs whole games.
+- **Anything that clicks in a game outside a run holds its client** as `Owner.HOTKEY` for its
+  click sequence: deck import and apply (`Decks(hold=)`), the friends-list read
+  (`AuthoringTools.hold`), every authoring tool. One that doesn't can have a resize apply under
+  its clicks. Inside a run nothing resizes until Stage 6 of #301.
+- **A path that unhooks gives sizes back first**, as `_unhook_client`, `_unhook_all` and
+  `_release_clients` do, and the restricted-zone stop, which runs only during a run, never does.
+
 ## Source: Official, Official (modified), Custom
 
 Every list of bots, templates, subgraphs or strategies says where each item comes from,

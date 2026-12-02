@@ -97,6 +97,7 @@ class _ReleaseStub:
         self._client_manager = MagicMock()
         self._authoring = MagicMock()
         self._authoring.shutdown = AsyncMock()
+        self._resizing = MagicMock(give_back_all=AsyncMock())
         if raises:
             self._client_manager.shutdown = AsyncMock(side_effect=RuntimeError("boom"))
         else:

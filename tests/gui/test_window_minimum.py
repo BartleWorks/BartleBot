@@ -551,3 +551,13 @@ def test_the_settings_floor_and_the_arithmetic_agree(qapp):
     sm = SettingsManager.instance()
 
     assert sm.minimum_window_size() == gs.required_window_size(sm.game_resolution, 1, pane_sizing.panes())
+
+
+def test_resizing_running_games_leaves_the_window_floor_as_it_was(qapp):
+    """The floor is measured for one client, which never resizes; only the game view's own drops (Stage 3 of #301)."""
+    sm = SettingsManager.instance()
+    off = sm.minimum_window_size(), sm.minimum_window_size(client_count=4)
+
+    sm.resize_clients = True
+
+    assert (sm.minimum_window_size(), sm.minimum_window_size(client_count=4)) == off

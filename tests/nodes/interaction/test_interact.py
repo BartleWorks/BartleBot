@@ -784,6 +784,9 @@ async def test_a_silent_interaction_is_pressed_once_even_when_its_prompt_stays(_
     assert _presses(client) == 1
 
 
+# A known flake (#368): fails under -n auto load, and passes alone.
+# See tests/CLAUDE.md, "Known flakes are marked".
+@pytest.mark.flaky(reruns=2)
 async def test_sequential_a_dropped_press_is_pressed_again(_fast_polls):
     client = FakeClient()
     npc = _Npc(client, dropped=1)

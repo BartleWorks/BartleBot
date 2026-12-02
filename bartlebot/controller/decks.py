@@ -4,6 +4,12 @@ From the Combat tab's cards and the combat dialog's Deck tab (one slot, or all o
 as a job of its own, one at a time; and before a run, every player's deck from the
 active Bot Combat Strategy, as part of the pre-run setup. The game's side is
 ``combat/deck_io``. What is stored is the active strategy's ``player_decks``.
+
+An import or apply from the tab or the dialog holds its client for its whole click sequence
+(``Owner.HOTKEY``, on the app's one arbiter), since ``deck_io`` decides a page has settled
+from its icons holding still: a game resizing to follow its tile meanwhile (Stage 3 of #301)
+waits for it, and one already resizing finishes first. The pre-run apply runs before the
+first node, while nothing resizes, and leases from Stage 5 of #301.
 """
 
 from __future__ import annotations
@@ -12,6 +18,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from bartleby.runtime.arbiter import LeaseLost
 from bartleby.runtime.timing import DECK_APPLY_TIMEOUT, DECK_IMPORT_TIMEOUT
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QMessageBox
@@ -21,6 +28,7 @@ from bartlebot.settings_manager import SettingsManager
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
+    from contextlib import AbstractAsyncContextManager
 
     from bartleby.shared.strategy_models import DeckData
 
@@ -38,17 +46,32 @@ _DECK_JOB_FAILED = "failed — see the log for details"
 #: Why a deck import or apply was never tried: the player is where the game keeps the deck shut (#39).
 _DECK_LOCKED = "was not tried: the game keeps the deck closed in a Challenge Mode dungeon"
 
+#: Why a deck import or apply stopped part-way: Auto-combat, or a stop, took the player from it.
+_DECK_TAKEN = "stopped: the player was taken for something more urgent, such as a fight"
+
 #: Said under every deck failure: a job that dies part-way leaves the game's window as it was.
 _DECK_WINDOW_NOTE = "The game's deck window may be left open or partially edited — check the client before retrying."
 
 
 class Decks:
-    """Deck import and apply. Takes the window, the client manager and the open document."""
+    """Deck import and apply. Takes the window, the client manager and the open document.
 
-    def __init__(self, window, client_manager, documents) -> None:
+    *hold* is a client's lease for one import or apply, given the client and what the lease
+    says it is for: ``Owner.HOTKEY`` on the app's arbiter.
+    """
+
+    def __init__(
+        self,
+        window,
+        client_manager,
+        documents,
+        *,
+        hold: Callable[[object, str], AbstractAsyncContextManager],
+    ) -> None:
         self._window = window
         self._client_manager = client_manager
         self._documents = documents
+        self._hold = hold
         # Held so the event loop's weak reference is not all that keeps it alive: the
         # one deck import or apply allowed to run -- see _start_deck_job.
         self._deck_task: asyncio.Task | None = None
@@ -202,8 +225,12 @@ class Decks:
 
         logger.info("Importing deck for slot %d", slot)
         try:
-            preset_dict = await asyncio.wait_for(read_deck(client), timeout=DECK_IMPORT_TIMEOUT)
+            async with self._hold(client, "deck import"):
+                preset_dict = await asyncio.wait_for(read_deck(client), timeout=DECK_IMPORT_TIMEOUT)
             deck_data = DeckData(**preset_dict)
+        except LeaseLost as lost:
+            logger.warning("Deck import for slot %d stopped: %s", slot, lost)
+            return _DECK_TAKEN
         except DeckPageLocked as locked:
             logger.warning("Deck import for slot %d skipped: %s", slot, locked)
             return _DECK_LOCKED
@@ -287,7 +314,11 @@ class Decks:
         """Apply one slot's deck: the report, or the reason it failed. Never raises."""
         logger.info("Applying deck for slot %d (%d cards)", slot, deck_data.total_cards())
         try:
-            report = await apply_deck(client, deck_data, slot=slot)
+            async with self._hold(client, "deck apply"):
+                report = await apply_deck(client, deck_data, slot=slot)
+        except LeaseLost as lost:
+            logger.warning("Deck apply for slot %d stopped: %s", slot, lost)
+            return _DECK_TAKEN
         except DeckPageLocked as locked:
             logger.warning("Deck apply for slot %d skipped: %s", slot, locked)
             return _DECK_LOCKED

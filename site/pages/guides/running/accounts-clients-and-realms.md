@@ -35,6 +35,24 @@ Each game sits in a tile of the game view, and the tiles share its space: one fi
 
 BartleBot doesn't launch a game that wouldn't fit. A profile that doesn't fit is grayed, with the size it needs and the space there is. Lower the resolution, launch fewer games, or drag a sidebar's edge to give the game view more room.
 
+### Let games shrink to fit { #let-games-shrink-to-fit }
+
+!!! info "Coming in the next release"
+
+    **Resize running games** arrives in the next release.
+
+With two or more games open, BartleBot can change a running game's size to fit its tile, so you can give the bot canvas or a sidebar more room while you make a bot. Turn on **Resize running games** in Settings › Game. It's off at first.
+
+- Drag the edge between the game view and the canvas or a sidebar. When you stop, each game too large for its tile shrinks to the largest size that fits, in about a second, without restarting. Give the game view room again and each game grows back, never past the resolution it launched at.
+- A lone game always keeps its own size.
+- When you start a bot, every game goes back to the size it launched at, and the game view takes the room it needs to show them whole. Once the run ends, the games fit their tiles again.
+- While games are launching, nothing is resized until the launch is done.
+- A game goes back to its own size when you unhook it, when you drag it out of its tile, when you turn the setting off, and when you quit.
+
+!!! info "Why a run puts every game back"
+
+    Every bot has been made and tested with games at the sizes players launch them at. A game shrunk to a size no bot has run at could put a button somewhere a step doesn't expect it, so each run starts with every game at its own size.
+
 ## Choose whether players share a realm
 
 Players on different realms are in different fights and different dungeons. The [**Player Realms**](../../reference/options.md#player-realms) option, in the bot's **Options** tab, says how a bot arranges them:
