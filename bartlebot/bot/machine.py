@@ -1082,7 +1082,14 @@ class BotMachine:
         Polls at POLL_INTERVAL normally. Once a banner is dismissed, switches to
         DIALOG_FAST_POLL_INTERVAL until a full Safety Delay window has elapsed with
         no further dialogue, so multi-banner conversations are advanced quickly.
+
+        Each press is core's ``advance_dialogue(wait=False)``: an ``Owner.HOTKEY`` lease taken only
+        for a client whose dialogue is open, and a client a fight or a relog holds is skipped
+        until the next poll rather than waited for, since a press queued behind them would land
+        on a screen read before they began. A walk is taken for the press, and walks on after it
+        (``walking``).
         """
+        from bartleby.runtime.actions.helpers import Member, advance_dialogue
         from bartleby.runtime.timing import DIALOG_FAST_POLL_INTERVAL
 
         from bartlebot.nodes import node_helpers
@@ -1096,16 +1103,10 @@ class BotMachine:
                     continue
                 if not self.clients:
                     continue
-                results = await asyncio.gather(
-                    *[node_helpers.advance_dialog_once(c) for c in self.clients],
-                    return_exceptions=True,
-                )
-                for i, r in enumerate(results):
-                    if r is True:
-                        self._ambient_dialog_last_seen = time.monotonic()
-                        self._log_machine(f"Ambient dialog dismissed on client {i}", logging.DEBUG)
-                    elif isinstance(r, Exception):
-                        self._log_machine(f"Ambient dialog watcher error on client {i}: {r}", logging.DEBUG)
+                members = [Member(c, slot) for slot, c in enumerate(self.clients, start=1)]
+                for member in await advance_dialogue(self.arbiter, members, wait=False):
+                    self._ambient_dialog_last_seen = time.monotonic()
+                    self._log_machine(f"Ambient dialog dismissed on {member.label}", logging.DEBUG)
             except Exception:
                 # One bad pass must not end the watcher for the rest of the run (#154).
                 logger.exception("Ambient dialog watcher failed; it carries on")
