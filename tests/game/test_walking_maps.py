@@ -221,6 +221,33 @@ def test_one_map_that_fails_to_build_does_not_stop_the_rest():
     assert maps.asked == ["A", "B", "C"]
 
 
+def test_the_warmer_compiles_the_route_search_before_the_first_zone():
+    maps = _Maps(["A"])
+    order: list[str] = []
+    maps.warm = lambda zones, stop=None: order.extend(zones) or len(zones)
+    warmer = walking_maps.MapWarmer(maps, warm_search=lambda: order.append("search"))
+    warmer.start()
+    try:
+        _until(lambda: len(order) == 2)
+    finally:
+        warmer.stop()
+    assert order == ["search", "A"]
+
+
+def test_a_route_search_that_fails_to_compile_does_not_stop_the_maps(caplog):
+    def broken():
+        raise OSError("no cache folder")
+
+    maps = _Maps(["A", "B"])
+    warmer = walking_maps.MapWarmer(maps, warm_search=broken)
+    warmer.start()
+    try:
+        _until(lambda: len(maps.asked) == 2)
+    finally:
+        warmer.stop()
+    assert "route search could not be compiled ahead" in caplog.text
+
+
 def test_bot_zones_lists_every_zone_param_in_order():
     states = [_state("a", from_zone="X/A", to_zone="X/B"), _state("b", zone="X/C", label_text="no")]
 
