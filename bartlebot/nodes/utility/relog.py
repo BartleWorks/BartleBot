@@ -58,6 +58,7 @@ import asyncio
 import logging
 
 from bartleby.runtime.actions.node_helpers import click_until_shown
+from bartleby.runtime.arbiter import Owner
 from bartleby.runtime.clients import group_manager
 from bartleby.runtime.combat.fight import slots_in_battle
 from bartleby.runtime.game import dialog_captions, wizard_names
@@ -92,6 +93,9 @@ logger = logging.getLogger(__name__)
 # which is the one tab that hides the Quit button (a fresh open shows it), or when a dialog
 # opened over it. Two is already paranoid.
 _MENU_ATTEMPTS = 2
+
+#: The detail a relog's ``Owner.RECOVERY`` lease is traced with.
+RELOG = "relog"
 
 # How one player's relog ended, as log_out_and_in returns it. BACK is in the world again;
 # FAILED is still in the world where it started, having never got past Quit; ABANDONED is a
@@ -385,9 +389,15 @@ async def log_out_and_in(machine, client, *, in_battle: bool = False, pacing: Re
     the steps here made of that -- a menu that never opened, a read that raised -- the answer
     is then ABANDONED, so the caller leaves the client to recovery as it would one this
     function gave up on itself.
+
+    Every step, the waits for the logout and the login included, is made under
+    ``Owner.RECOVERY`` on *client* (epic #301's decision): nothing else may press on a client
+    on its way out and back, and a fight still casting for it gives it up. The dialogue watcher
+    skips it meanwhile.
     """
     try:
-        result = await _log_out_and_in(machine, client, in_battle=in_battle, pacing=pacing)
+        async with machine.arbiter.acquire(client, Owner.RECOVERY, detail=RELOG):
+            result = await _log_out_and_in(machine, client, in_battle=in_battle, pacing=pacing)
     except Exception:
         if machine.is_handed_to_recovery(client):
             return ABANDONED
