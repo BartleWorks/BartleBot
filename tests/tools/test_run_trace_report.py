@@ -181,3 +181,40 @@ def test_background_reads_say_their_count_and_time_per_second_and_the_busiest_ti
 def test_no_ticks_say_so(trace):
     trace.ticks.clear()
     assert report.background(trace) == ["No background reads recorded."]
+
+
+def _input_trace(tmp_path, *inputs):
+    path = tmp_path / "run_leases.jsonl"
+    path.write_text("\n".join(json.dumps({"span": None, "dur": 0.0, **r}) for r in inputs) + "\n", encoding="utf-8")
+    return report.load(path)
+
+
+def test_leases_count_inputs_by_their_holder_and_list_the_unleased_by_who_sent_them(tmp_path):
+    loaded = _input_trace(
+        tmp_path,
+        {"kind": "click", "t": 1.0, "slot": 1, "window": "Card", "caller": "c", "owner": "COMBAT", "detail": "casting"},
+        {"kind": "click", "t": 2.0, "slot": 1, "window": "Card", "caller": "c", "owner": "COMBAT", "detail": "casting"},
+        {
+            "kind": "key",
+            "t": 3.0,
+            "slot": 2,
+            "key": "vk0x20",
+            "posted": True,
+            "caller": "r",
+            "owner": "RECOVERY",
+            "detail": "relog",
+        },
+        {"kind": "click", "t": 4.0, "slot": 1, "window": "btnSell", "caller": "nodes.quicksell.run:9", "owner": None},
+        {"kind": "click", "t": 5.0, "slot": 2, "window": "btnSell", "caller": "nodes.quicksell.run:9", "owner": None},
+    )
+
+    lines = report.leases(loaded)
+
+    assert lines[0] == "3 of 5 inputs under a lease; 2 under none"
+    assert "      2  COMBAT (casting)" in lines
+    assert "      1  RECOVERY (relog)" in lines
+    assert lines[-1] == "      2  click btnSell  nodes.quicksell.run:9"
+
+
+def test_a_trace_from_before_lease_holders_says_so(trace):
+    assert "predates lease holders" in report.leases(trace)[0]
