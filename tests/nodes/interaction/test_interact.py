@@ -720,6 +720,9 @@ async def test_presses_are_spaced_by_the_animation_delay_too(_fast_polls):
     assert _presses(client) == 1
 
 
+# A known flake (#368): fails under -n auto load, and passes alone.
+# See tests/CLAUDE.md, "Known flakes are marked".
+@pytest.mark.flaky(reruns=2)
 async def test_a_press_that_never_takes_fails_the_node_after_its_presses(_fast_polls):
     """Neither dialogue nor a cleared prompt: the interaction never happened, so no SUCCESS."""
     client = FakeClient()
