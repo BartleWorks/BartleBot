@@ -335,7 +335,7 @@ def games(monkeypatch):
             async def _send_key(key, _seconds=0, game=game):
                 game.send_key(key)
 
-            client.send_key = _send_key
+            client.send_key.side_effect = _send_key  # still guarded (tests/press_guard.py)
             clients.append(client)
             made.append(game)
         return clients, made

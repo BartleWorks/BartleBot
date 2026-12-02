@@ -48,7 +48,7 @@ class _Rider(FakeClient):
         self.zone_name = AsyncMock(side_effect=lambda: self.where)
         self.walk_to = AsyncMock(side_effect=self._walk)
         self.is_in_npc_range = AsyncMock(side_effect=self._prompt)
-        self.send_key = AsyncMock(side_effect=self._key)
+        self.send_key.side_effect = self._key  # still guarded (tests/press_guard.py)
         self.is_loading = AsyncMock(side_effect=self._loading)
 
     def _load(self, zone: str) -> None:

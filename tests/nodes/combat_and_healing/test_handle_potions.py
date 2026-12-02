@@ -18,6 +18,7 @@ from bartlebot.nodes.zone_entry import enter_zone
 from bartlebot.options import player_realms
 from tests.conftest import FakeClient, FakeMachine, moves, see_each_other, zone_unreadable_at_first
 from tests.node_helper_patches import patch_helper, set_helper
+from tests.press_guard import guarded
 
 # ── Zone aliases ─────────────────────────────────────────────────────────────
 DORM = hp.DORM_ZONE
@@ -82,7 +83,8 @@ def _potions(client: FakeClient, charge: int, maximum: int = 10) -> dict:
         state["charge"] -= 1
         return True
 
-    client.use_potion = AsyncMock(side_effect=use)
+    client.use_potion = guarded(client, "use_potion")  # still under the press guard
+    client.use_potion.side_effect = use
     return state
 
 
@@ -1241,7 +1243,7 @@ class _PotionShop:
         self.xs = self.fills = self.buys = self.exits = 0
         client.stats.potion_max = AsyncMock(return_value=maximum)
         client.stats.potion_charge = AsyncMock(side_effect=self._charge)
-        client.send_key = AsyncMock(side_effect=self._key)
+        client.send_key.side_effect = self._key  # still guarded (tests/press_guard.py)
         self.maximum = maximum
 
     @staticmethod
