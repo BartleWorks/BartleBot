@@ -1,6 +1,7 @@
 """Unit tests for the teleport_to_marked_location node."""
 
 import itertools
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 
 from bartleby.runtime.game import dialog_captions
@@ -22,16 +23,24 @@ _PARAMS = {
 _RECALL_ENABLED = patch_helper("is_enabled_by_path", new=AsyncMock(return_value=True))
 
 
-def _ready_client() -> FakeClient:
-    """Client with mana, mark set, loads immediately, and arrives at the expected location."""
+#: Where a client stands before it recalls: far enough from any mark these tests set that the
+#: node never takes it for one already standing on its mark.
+_AWAY = XYZ(5000.0, 0.0, 0.0)
+
+
+def _ready_client(x: float = 0.0) -> FakeClient:
+    """Client with mana, mark set, loads immediately, and arrives at the expected location.
+
+    It stands at `_AWAY` until the node's first position read, and at (x, 0, 0) after it.
+    """
     c = FakeClient()
     # is_loading: trigger loop → loading; none_loading wait → done; then done for every
     # later read, including the zone check's own straggler test.
     c.is_loading.side_effect = itertools.chain([True], itertools.repeat(False))
     # zone_name: final zone check → correct zone.
     c.zone_name.return_value = _ZONE
-    # body.position: final XYZ check → at target.
-    c.body.position = AsyncMock(return_value=XYZ(0.0, 0.0, 0.0))
+    # body.position: the on-mark check → away; every read after → at target.
+    c.body.position = AsyncMock(side_effect=itertools.chain([_AWAY], itertools.repeat(XYZ(x, 0.0, 0.0))))
     return c
 
 
@@ -44,6 +53,7 @@ async def test_no_mana_returns_failure():
     """FAILURE when a client has no mana; PAGE_UP never pressed."""
     client = FakeClient()
     client.calc_mana_ratio.return_value = 0.0
+    client.body.position.return_value = _AWAY
 
     result = await rtm.run(FakeMachine(), [client], _PARAMS)
 
@@ -72,6 +82,7 @@ async def test_one_client_no_mana_fails():
 async def test_no_mark_set_returns_failure():
     """FAILURE when RecallButton never becomes enabled (no mark set)."""
     client = FakeClient()
+    client.body.position.return_value = _AWAY
     no_mark = patch_helper("is_enabled_by_path", new=AsyncMock(return_value=False))
 
     with (
@@ -119,7 +130,7 @@ async def test_trigger_timeout_returns_failure():
     """FAILURE when clients neither load nor move after PAGE_UP is pressed."""
     client = FakeClient()
     client.is_loading.return_value = False  # never starts loading
-    client.body.position.return_value = XYZ(0.0, 0.0, 0.0)  # never moves
+    client.body.position.return_value = _AWAY  # never moves
 
     with (
         _RECALL_ENABLED,
@@ -135,8 +146,10 @@ async def test_same_zone_recall_success():
     """SUCCESS when the mark is in the same zone — position changes but no loading screen."""
     client = FakeClient()
     client.is_loading.return_value = False  # never loads (same-zone recall)
-    # start_positions snapshot → far from target; trigger poll → at target; final verify → at target.
-    client.body.position = AsyncMock(side_effect=[XYZ(100.0, 100.0, 0.0), XYZ(0.0, 0.0, 0.0), XYZ(0.0, 0.0, 0.0)])
+    # on-mark check and start_positions snapshot → far from target; trigger poll → at target;
+    # final verify → at target.
+    away = XYZ(100.0, 100.0, 0.0)
+    client.body.position = AsyncMock(side_effect=[away, away, XYZ(0.0, 0.0, 0.0), XYZ(0.0, 0.0, 0.0)])
 
     with _RECALL_ENABLED, patch.object(rtm, "POLL_INTERVAL", 0):
         result = await rtm.run(FakeMachine(), [client], _PARAMS)
@@ -298,10 +311,9 @@ def _marked(machine, client, x: float = 0.0) -> None:
 
 async def test_blank_params_check_each_client_against_its_own_mark():
     """Two clients marked a few units apart each land on their own mark → SUCCESS."""
-    machine, a, b = FakeMachine(), _ready_client(), _ready_client()
+    machine, a, b = FakeMachine(), _ready_client(), _ready_client(300.0)
     _marked(machine, a, 0.0)
     _marked(machine, b, 300.0)
-    b.body.position = AsyncMock(return_value=XYZ(300.0, 0.0, 0.0))
 
     with _RECALL_ENABLED, patch.object(rtm, "POLL_INTERVAL", 0):
         result = await rtm.run(machine, [a, b], _OWN_MARKS)
@@ -365,7 +377,7 @@ async def test_a_zone_unreadable_off_the_recall_is_waited_for_and_the_marks_kept
     machine, a, b = FakeMachine(), _ready_client(), _ready_client()
     _marked(machine, a)
     ml._remember(machine, b, ml.Mark("OtherZone", XYZ(0.0, 0.0, 0.0)))
-    zone_unreadable_at_first(b, "OtherZone")
+    zone_unreadable_at_first(b, "OtherZone", reads=2)  # the on-mark check reads it first
 
     with _RECALL_ENABLED, patch.object(rtm, "POLL_INTERVAL", 0):
         assert await rtm.run(machine, [a, b], _OWN_MARKS) == "SUCCESS"
@@ -392,3 +404,59 @@ async def test_a_named_spot_still_wins_over_the_record():
         result = await rtm.run(machine, [client], _PARAMS)
 
     assert result == "SUCCESS"
+
+
+# ---------------------------------------------------------------------------
+# A client already on its mark
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _clicks():
+    """Record each client a RecallButton click goes to, in order."""
+    clicked: list = []
+
+    async def click(client, path):
+        assert path == RECALL_BUTTON_PATH
+        clicked.append(client)
+
+    with patch_helper("click_by_path", new=click):
+        yield clicked
+
+
+async def test_a_client_already_on_its_mark_is_not_recalled():
+    """A Handle Potions buyer recalled itself; recalling again would never load or move it."""
+    machine, there, away = FakeMachine(), FakeClient(), _ready_client()
+    _marked(machine, there)
+    _marked(machine, away)
+
+    with _RECALL_ENABLED, _clicks() as clicked, patch.object(rtm, "POLL_INTERVAL", 0):
+        result = await rtm.run(machine, [there, away], _OWN_MARKS)
+
+    assert result == "SUCCESS"
+    assert clicked == [away]
+
+
+async def test_everyone_on_their_mark_succeeds_without_a_recall_or_mana():
+    """Nobody needs to go anywhere, so nobody needs the mana a recall costs."""
+    machine, client = FakeMachine(), FakeClient()
+    client.calc_mana_ratio.return_value = 0.0
+
+    with _RECALL_ENABLED, _clicks() as clicked, patch.object(rtm, "POLL_INTERVAL", 0):
+        result = await rtm.run(machine, [client], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert clicked == []
+
+
+async def test_a_client_on_the_spot_in_another_zone_still_recalls():
+    """The same XYZ in the wrong zone is not the mark."""
+    machine, client = FakeMachine(), _ready_client()
+    client.body.position = AsyncMock(return_value=XYZ(0.0, 0.0, 0.0))
+    client.zone_name.side_effect = itertools.chain(["Elsewhere"], itertools.repeat(_ZONE))
+
+    with _RECALL_ENABLED, _clicks() as clicked, patch.object(rtm, "POLL_INTERVAL", 0):
+        result = await rtm.run(machine, [client], _PARAMS)
+
+    assert result == "SUCCESS"
+    assert clicked == [client]

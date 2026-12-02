@@ -91,12 +91,12 @@ The bot stops after 5 consecutive failures on this node.
 |---|---|---|
 | **Use Potion If Health Below** | Players below this share of their health use a potion. At 0%, health is never checked. | required |
 | **Use Potion If Mana Below** | Players below this share of their mana use a potion. At 0%, mana is never checked. | required |
-| **Mark Zone** | The zone players must be in before leaving to buy potions, so the mark lands somewhere predictable, such as a dungeon entrance. The node fails if they're elsewhere. | any zone |
+| **Mark Zone** | The zone players must be in before leaving to buy potions, so the mark lands somewhere predictable, such as a dungeon entrance. A player elsewhere that marked in this zone earlier in the run buys without marking and recalls to that mark; any other player elsewhere fails the node. | any zone |
 
 **Returns**
 
 - **SUCCESS**: Every player who needed a potion used one, and players who went to refill are back.
-- **FAILURE**: A player who ran out wasn't in Mark Zone, couldn't mark for a reason other than mana, couldn't reach the potion shop, or couldn't mark or recall and then couldn't teleport back to another player. Players can be left in the Commons.
+- **FAILURE**: A player who ran out was outside Mark Zone with no mark there from this run, couldn't mark for a reason other than mana, couldn't reach the potion shop, or couldn't mark or recall and then couldn't teleport back to another player. Players can be left in the Commons.
 
 **Bot options** it adds to the bot's **Options** tab:
 
@@ -110,6 +110,8 @@ With Challenge Mode on, thresholds are measured against the lower maximums the n
 
 A player with too little mana to mark goes to buy anyway. After buying, it teleports to a player who stayed behind or recalled, by Teleport to Leader, the friends list or the group. So does a player whose recall fails. A teleported player lands beside that player, away from its own starting spot. With Player Realms set to Separate, a player only teleports to one that shared its realm before the trip.
 
-A trip takes as long for every player as for one, so each player short of a full set goes along to top up, and later trips are fewer. A player topping up stays behind when it is outside Mark Zone, in the Dorm or Ravenwood, has too little mana to mark, or its mark fails, and the others go without it.
+A trip takes as long for every player as for one, so each player short of a full set goes along to top up, and later trips are fewer. A player topping up stays behind when it is outside Mark Zone with no mark there from this run, in the Dorm or Ravenwood, has too little mana to mark, or its mark fails, and the others go without it.
+
+With Mark Zone set, the node never marks anywhere else. Players who fled a fight land in the world's hub with no mana: each drinks, and one out of potions goes to buy and recalls to the mark it set in Mark Zone earlier in the run. Teleport to Marked Location after this node brings back the players who didn't go.
 
 A purchase that buys nothing, usually for lack of gold, is logged as a warning, and the node goes on.
