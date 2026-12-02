@@ -84,6 +84,9 @@ exception).
   replaced by a teleport: a wall a walk met is still there. The one exception is a walk that
   only hurries the game's own move: the Skeleton Key unlocker's walk into the trigger, beside
   the carry-in the game makes anyway, is logged when it fails and the carry-in waited for.
+- **A walk taken from for a moment walks on.** A dialogue press (`Owner.HOTKEY`) or a resize
+  (`Owner.DISPLAY`) outranks a walk's movement lease; the walk waits for its client and walks on
+  from where it stands (`walking.RESUMES_BELOW`). A fight, a relog or a stop ends it.
 - **A walk that ran into a fight is not the node's failure.** `walk_clients` waits for
   ambient combat to preempt the node (`FIGHT_PREEMPT_WAIT`), which fights it out and runs
   the node again. A node never handles that fight itself.

@@ -79,6 +79,26 @@ Nodes already had to cope with cancellation, since `stop()` cancels after its gr
 `bartlebot/nodes/CLAUDE.md` has what that asks of a node, chiefly never swallowing
 `CancelledError`.
 
+## Leases
+
+Every fight takes its clients on the app's one arbiter (epic #301), as `Owner.COMBAT` with the
+detail "casting", **one round at a time**: `combat_runner.casting_hold`, handed to core's
+`CombatRun(hold=)` by the session and to `run_fight(hold=)` by `handle_combat`. A round's reads,
+its card clicks and a flee happen inside it; between rounds, during the animations, the client is
+free. A whole-fight lease would hold every resize for a fight's minutes and protect nothing more,
+since no card is clicked between rounds.
+
+- **The session takes no lease of its own before it fights.** The node is cancelled first, so
+  nothing of the node's still holds a client when the first round asks for it. A node's walk the
+  first round does take is over, and the node runs again afterwards as above. A `Preempted` that
+  reaches the run loop from a node's own step, taken by a fight or a recovery, is handled the same
+  way: the state runs again, never its failure edge (`BotMachine.run`).
+- **A round never shares its client with the dialogue watcher.** The watcher skips a client a
+  round holds and tries again on its next poll (`bartlebot/bot/CLAUDE.md`).
+- **A relog outranks a round.** `relog.log_out_and_in` holds `Owner.RECOVERY` on its client from
+  Quit to back in the world, so a round still casting for that player gives it up, and a round
+  asking during the relog waits for it.
+
 ## The session, in order
 
 Players are named by number in every log line (P1, P2), never by name.
@@ -252,7 +272,8 @@ window open over the cards (#203). Relog now waits fights out; the popup's watch
 
 It polls every `COMBAT_AFK_POLL_INTERVAL`, while the bot runs and while the ambient watcher holds
 it paused; a pause the user asked for, or one held for client recovery, is left alone. On a
-popup it clicks Flee, and then:
+popup it clicks Flee under `Owner.COMBAT`, as a fight's own flee is, so it waits for a round still
+being cast for that player (every step of a round has a time limit), and then:
 
 - **During an ambient session**, it tells the session (`AmbientSession.note_fled`). The fight ends
   as a fled one: wisps in the hub, counted toward the flee limit, then recovery.
