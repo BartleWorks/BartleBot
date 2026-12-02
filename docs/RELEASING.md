@@ -54,6 +54,14 @@ under the project root, and no reader needs to know it is frozen. The lists are 
 | `METADATA` | `bartlebot`, `PyQt6`, `qasync`, `transitions`, `wizwalker` | `importlib.metadata.version("bartlebot")` is how the app knows its version, and the session log's header names it and the four libraries' (`packaging.product.HEADER_LIBRARIES`) |
 | `WHOLE_PACKAGES` | `katsuba` | `katsuba.op` and `katsuba.wad` are submodules its native extension registers when it loads. No file names them, so an import scan leaves the package out |
 
+**numba and llvmlite** (core's compiled route search, since core 0.19.0) need no list: the import
+scan finds them, and pyinstaller-hooks-contrib's hooks bring llvmlite's DLL. They add about
+117 MB to the folder, nearly all of it llvmlite's DLL (369 MB in 1,667 files in a local build,
+2026-12-02). A build has no source files, which numba's own cache folder setting needs, so core's
+`FrozenCacheLocator` keeps the compiled search under `%LocalAppData%\Bartleby\cache\numba`,
+keyed to the exe: the first start after an install or an update compiles it, about 3 s on the
+zone-map warmer's thread, and every start after loads it.
+
 `tools/` never ships: it is developer scripts. That is why the type dump art extraction
 reads moved to `bartlebot/game/data/` (`tools/CLAUDE.md`, "Type dumps").
 
@@ -97,6 +105,7 @@ read, so in a build it reads the build (`bartlebot/packaging/self_check.py`).
 | `game data` | every snapshot in `game/data/` is there and parses. The list is the readers' own path constants (`game_data_files`), and a test fails when a file there has no entry |
 | `type dump` | the dump art extraction reads is there, and katsuba's native extension opens it |
 | `native` | curl_cffi (wiki import), pywebview's WebView2 backend with .NET under it (the wiki window for a Cloudflare check, #278), Pillow's DDS decoder (game art) and Velopack import, the combat DSL grammar parses the last-resort DSL, and cryptography loads every key in `TRUSTED_KEYS` and refuses a signature of zeros (the update feed) |
+| `route search` | numba and llvmlite load, and core's route search (`bartleby.runtime.movement.search`) compiles, or loads from numba's cache, and searches; it fails when the cache lands outside `numba.config.CACHE_DIR`, and says whether it compiled or loaded, and where |
 | `qt` | a `QApplication` starts on Qt's platform plugin, and every icon and the logo render through QtSvg |
 
 A check that raises is a failure with the exception's text, and one failure stops none

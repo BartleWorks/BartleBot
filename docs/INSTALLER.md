@@ -50,6 +50,12 @@ anything written there would be lost.
   `%LocalAppData%\StarrFox\WizWalker\Cache`, after its original author. An older one left
   there is neither moved nor deleted: it is rebuilt on demand, and other wizwalker tools
   share it. The `tools/` scripts still use that default.
+- `%LocalAppData%\Bartleby\cache\numba`: core's route search, compiled by numba (core's
+  `docs/WALKING.md`, *Where planning runs*), at the vendor level because every product plans
+  routes with it. The zone-map warmer compiles it at startup, about 3 s, the first time after an
+  install or an update, since the cache is keyed to the exe; every start after loads it. numba's
+  own default for a packaged app is `%LocalAppData%\numba\Cache`, which core's
+  `FrozenCacheLocator` replaces, and the self-check fails a build that writes there.
 
 ## Install
 

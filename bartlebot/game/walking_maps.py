@@ -18,7 +18,7 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from bartleby.runtime.movement import zone_maps
 
@@ -75,10 +75,15 @@ class MapWarmer:
     when it opens and at Run), then every zone Sync in Zone's routes cross (``zone_nav.json``),
     then the rest. A build holds the event loop at most about 30 ms at a time, measured while
     building Triton Avenue, the largest map.
+
+    Before the first zone, it compiles core's route search (``search.warm``), or loads it from
+    numba's cache: compiling takes about 3 s with the GIL held, once per machine, and would
+    otherwise land on the first walk's plan.
     """
 
-    def __init__(self, maps=None) -> None:
+    def __init__(self, maps=None, warm_search: Callable[[], None] | None = None) -> None:
         self._maps = maps
+        self._warm_search = warm_search
         self._lock = threading.Lock()
         self._pending: deque[str] = deque()
         self._wake = threading.Event()
@@ -130,6 +135,10 @@ class MapWarmer:
             return None
 
     def _run(self) -> None:
+        try:
+            (self._warm_search or _warm_route_search)()
+        except Exception:  # noqa: BLE001 - the first plan compiles it instead
+            logger.warning("zone maps: the route search could not be compiled ahead", exc_info=True)
         started, reported = time.monotonic(), 0
         while not self._stop.is_set():
             zone = self._next()
@@ -147,6 +156,12 @@ class MapWarmer:
                 self.built += self.maps.warm([zone], self._stop)
             except Exception:  # noqa: BLE001 - one bad map must not stop the rest; its walk builds it again
                 logger.warning("zone maps: %s could not be built ahead", zone, exc_info=True)
+
+
+def _warm_route_search() -> None:
+    from bartleby.runtime.movement import search  # noqa: PLC0415 - numba loads here, off the GUI thread
+
+    search.warm()
 
 
 #: The app's one warmer: started by ``AppController.run``, preferred by the open bot.

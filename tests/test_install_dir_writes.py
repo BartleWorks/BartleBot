@@ -16,6 +16,7 @@ from bartleby.qt.app.ui_state import UiState
 from bartleby.runtime.clients import wizwalker_cache
 from bartleby.runtime.combat import dsl_check_cache
 from bartleby.runtime.game import card_art
+from bartleby.runtime.movement import search
 from bartleby.shared.preferences import PreferenceStore
 from bartleby.shared.strategy_models import PlayerCombatStrategy
 from bartleby.shared.vendor import vendor_dir
@@ -53,6 +54,7 @@ def _default_write_paths() -> dict[str, Path]:
         "DSL check cache": dsl_check_cache.cache_path(),
         "update staging": staging_dir(),
         "wizwalker cache": wizwalker_cache.cache_dir(),
+        "route search cache": search.cache_dir(),
     }
 
 
@@ -73,6 +75,7 @@ _STORES = (
     "DSL check cache",
     "update staging",
     "wizwalker cache",
+    "route search cache",
 )
 
 
