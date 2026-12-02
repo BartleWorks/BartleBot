@@ -1,5 +1,6 @@
 """Unit tests for the enter_zone_via_object node."""
 
+import asyncio
 import itertools
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch
@@ -353,6 +354,106 @@ def _sequential_patches():
         patch_helper("is_visible_by_path", AsyncMock(return_value=False)),
         patch_helper("get_text_by_path", AsyncMock(return_value="")),
     )
+
+
+def _late_client(*, dropped: int = 0, slow: float = 0.0) -> FakeClient:
+    """A sequential client whose first `dropped` presses are lost, and whose press that lands
+    takes it through `slow` seconds later. Its presses are counted on `presses`."""
+    c = _sequential_client()
+    c.presses = 0
+    state = {"dropped": dropped, "goes_at": None}
+
+    async def _press(key, delay):
+        if key != Keycode.X:
+            return
+        c.presses += 1
+        if state["dropped"]:
+            state["dropped"] -= 1
+        elif state["goes_at"] is None:
+            state["goes_at"] = asyncio.get_running_loop().time() + slow
+
+    async def _zone():
+        goes_at = state["goes_at"]
+        if goes_at is not None and asyncio.get_running_loop().time() >= goes_at:
+            c.state["gone"] = True
+        return _TO_ZONE if c.state["gone"] else _FROM_ZONE
+
+    c.send_key.side_effect = _press
+    c.zone_name.side_effect = _zone
+    return c
+
+
+async def test_a_sequential_press_the_game_dropped_is_pressed_again():
+    """take_turns never reruns a turn, so one dropped press used to fail the player's turn."""
+    client = _late_client(dropped=2)
+
+    with ExitStack() as stack:
+        for p in _sequential_patches():
+            stack.enter_context(p)
+        result = await itz.run(FakeMachine(), [client], {**_PARAMS, "sequential": True})
+
+    assert result == "SUCCESS"
+    assert client.presses == 3
+
+
+async def test_a_slow_sequential_transition_is_waited_for_without_a_second_press():
+    """A press that landed is seen before another goes out on top of it."""
+    client = _late_client(slow=0.05)
+
+    with ExitStack() as stack:
+        for p in _sequential_patches():
+            stack.enter_context(p)
+        stack.enter_context(patch.object(itz, "TRIGGER_TIMEOUT", 1.0))
+        result = await itz.run(FakeMachine(options={"Safety Delay": 0.2}), [client], {**_PARAMS, "sequential": True})
+
+    assert result == "SUCCESS"
+    assert client.presses == 1
+
+
+async def test_a_sequential_press_is_not_sent_again_once_the_prompt_has_gone():
+    """A press with the prompt gone lands on whatever stands behind it."""
+    client = _late_client(dropped=1000)
+    first_press = client.send_key.side_effect
+
+    async def _press_and_lose_the_prompt(key, delay):
+        await first_press(key, delay)
+        client.state["at_interact"] = False
+
+    client.send_key.side_effect = _press_and_lose_the_prompt
+
+    with ExitStack() as stack:
+        for p in _sequential_patches():
+            stack.enter_context(p)
+        result = await itz.run(FakeMachine(), [client], {**_PARAMS, "sequential": True})
+
+    assert result == "FAILURE"
+    assert client.presses == 1
+
+
+async def test_a_sequential_press_is_not_sent_again_under_the_instance_prompt():
+    """The prompt the press raised is answered, not pressed through."""
+    client = _late_client(dropped=1000)
+    caption = {"text": ""}
+    first_press = client.send_key.side_effect
+
+    async def _press_and_raise_the_prompt(key, delay):
+        await first_press(key, delay)
+        caption["text"] = "You are about to leave this dungeon"
+
+    async def _answer(clients, *_args):
+        client.state["gone"] = True
+
+    client.send_key.side_effect = _press_and_raise_the_prompt
+
+    with ExitStack() as stack:
+        for p in _sequential_patches():
+            stack.enter_context(p)
+        stack.enter_context(patch_helper("get_text_by_path", AsyncMock(side_effect=lambda *_: caption["text"])))
+        stack.enter_context(patch_helper("answer_instance_prompts", AsyncMock(side_effect=_answer)))
+        result = await itz.run(FakeMachine(), [client], {**_PARAMS, "sequential": True})
+
+    assert result == "SUCCESS"
+    assert client.presses == 1
 
 
 async def test_a_sequential_client_that_never_triggers_is_left_to_the_arrival_check():

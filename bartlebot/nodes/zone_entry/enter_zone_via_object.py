@@ -127,6 +127,11 @@ async def _loading_or_arrived(client, to_zone: str) -> bool:
     return await client.is_loading() or node_helpers.zone_matches(await client.zone_name(), to_zone)
 
 
+async def _loading_arrived_or_asked(client, to_zone: str) -> bool:
+    """_loading_or_arrived, or a dialog up: the instance prompt the press raised, to be answered."""
+    return await _loading_or_arrived(client, to_zone) or await node_helpers.modal_showing(client)
+
+
 async def _await_arrival(machine, clients: list, to_zone: str) -> str:
     """Wait out the loading screens and confirm every client reached to_zone.
 
@@ -168,7 +173,18 @@ async def _trigger_sequentially(
     refusals: list[str] = []
 
     async def _turn(client) -> bool:
-        await game_keys.press(client, GameAction.INTERACT, 0.1)
+        # take_turns never reruns a turn, so a dropped press is pressed again here, Safety
+        # Delay apart, while the prompt still shows and nothing has come of the last one: no
+        # loading screen, no arrival, and no instance prompt, which is answered below.
+        if not await node_helpers.press_until_shown(
+            client,
+            GameAction.INTERACT,
+            lambda: _loading_arrived_or_asked(client, to_zone),
+            interval=safety_delay,
+            timeout=TRIGGER_TIMEOUT,
+            may_press=client.is_in_npc_range,
+        ):
+            return False
         # Costs the full Safety Delay per client when no dialog appears, which is the common
         # case — affordable only because _loading_or_arrived also accepts "already in
         # to_zone", so a loading screen missed during the wait is still recognized.

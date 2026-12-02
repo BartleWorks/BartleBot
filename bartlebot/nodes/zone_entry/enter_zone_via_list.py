@@ -16,7 +16,7 @@ import difflib
 import logging
 from collections.abc import Callable
 
-from bartleby.runtime.clients import game_keys
+from bartleby.runtime.actions.node_helpers import click_until_shown
 from bartleby.runtime.game import dialog_captions
 from bartleby.runtime.game.key_bindings import GameAction
 from bartleby.runtime.paths import (
@@ -26,7 +26,7 @@ from bartleby.runtime.paths import (
     UNIVERSE_TELEPORT_BUTTON,
     universe_zone_option_path,
 )
-from bartleby.runtime.timing import MAX_RETRIES, POLL_INTERVAL, ZONE_CHANGE_TIMEOUT
+from bartleby.runtime.timing import MAX_RETRIES, POLL_INTERVAL, TRIGGER_TIMEOUT, ZONE_CHANGE_TIMEOUT
 from wizwalker import XYZ
 
 from bartlebot.nodes import node_helpers, walking
@@ -74,6 +74,15 @@ async def _search_pages(client, safety_delay: float, match: Callable[[str], bool
     Page navigation uses a visited-signature set to detect when the list has wrapped
     around (all pages seen), since the prev/next buttons never become disabled — they
     always cycle through the list circularly.
+
+    Next is clicked again, Safety Delay apart, until the rows change (click_until_shown):
+    a dropped click left the page unchanged, which the visited check read as every page
+    seen, failing the node on a page it never turned to. Next only ever moves on, so a
+    second click on a page that did change is never sent. A list of one page never
+    changes, and costs TRIGGER_TIMEOUT of clicks before it reads as seen.
+
+    A row whose click is not sent, the row missing or grayed, counts as not found. Whether
+    a sent click selected the row cannot be read, so it is clicked once.
     """
     visited: set[tuple[str, ...]] = set()
 
@@ -94,14 +103,61 @@ async def _search_pages(client, safety_delay: float, match: Callable[[str], bool
 
         for i, text in enumerate(texts):
             if match(text):
-                await node_helpers.click_by_path(client, universe_zone_option_path(i))
-                return True
+                if await node_helpers.click_by_path(client, universe_zone_option_path(i)):
+                    return True
+                logging.warning(f"Zone list row {i} ({text!r}) matched but could not be clicked: missing or grayed")
+                return False
 
-        snapshot = texts
-        await node_helpers.click_by_path(client, UNIVERSE_NEXT_PAGE)
-        await node_helpers.poll_until(lambda s=snapshot: page_changed(s), safety_delay, POLL_INTERVAL)
+        await click_until_shown(
+            client,
+            UNIVERSE_NEXT_PAGE,
+            lambda s=texts: page_changed(s),
+            interval=safety_delay,
+            timeout=TRIGGER_TIMEOUT,
+        )
 
     return False
+
+
+async def _list_showing(client) -> bool:
+    """Whether this client's zone list is open, read by its Teleport button."""
+    return await node_helpers.is_visible_by_path(client, UNIVERSE_TELEPORT_BUTTON)
+
+
+async def _open_list(client, safety_delay: float) -> bool:
+    """Press X until the zone list shows. True once it does, False after TRIGGER_TIMEOUT.
+
+    The game drops a press now and then, and one press with a Safety Delay's wait failed
+    the node on it. X is pressed again, Safety Delay apart, only while the list still reads
+    closed and the interact prompt still shows, so no press lands on the list or on
+    whatever stands behind a prompt that has gone.
+    """
+    return await node_helpers.press_until_shown(
+        client,
+        GameAction.INTERACT,
+        lambda: _list_showing(client),
+        interval=safety_delay,
+        timeout=TRIGGER_TIMEOUT,
+        may_press=client.is_in_npc_range,
+    )
+
+
+async def _teleport(client, safety_delay: float) -> bool:
+    """Click Teleport until the teleport is under way. True once it is, False after TRIGGER_TIMEOUT.
+
+    Under way is a loading screen, the list gone, or a dialog up: the instance prompt a
+    teleport out of a dungeon raises, which the caller answers. A dropped click used to cost
+    the whole ZONE_CHANGE_TIMEOUT before recovery. Teleport is clicked again, Safety Delay
+    apart, only while the list is still up with nothing on top of it, so a click that did
+    land is seen before another is sent, and none lands on the dialog.
+    """
+
+    async def under_way() -> bool:
+        return await client.is_loading() or not await _list_showing(client) or await node_helpers.modal_showing(client)
+
+    return await click_until_shown(
+        client, UNIVERSE_TELEPORT_BUTTON, under_way, interval=safety_delay, timeout=TRIGGER_TIMEOUT
+    )
 
 
 async def _cancel_list(client) -> None:
@@ -186,20 +242,18 @@ async def _use_list_sequentially(
     refusals: list[str] = []
 
     async def _turn(client) -> bool:
-        await game_keys.press(client, GameAction.INTERACT, 0.1)
-
-        if not await node_helpers.poll_until(
-            lambda: node_helpers.is_visible_by_path(client, UNIVERSE_TELEPORT_BUTTON), safety_delay, POLL_INTERVAL
-        ):
+        if not await _open_list(client, safety_delay):
             return False
 
+        # Leave the object as we found it, or the next client's turn starts with
+        # somebody else's list still on screen.
         if not await _select_zone(client, zone_list_entry, safety_delay, aliases):
-            # Leave the object as we found it, or the next client's turn starts with
-            # somebody else's list still on screen.
+            await _cancel_list(client)
+            return False
+        if not await _teleport(client, safety_delay):
             await _cancel_list(client)
             return False
 
-        await node_helpers.click_by_path(client, UNIVERSE_TELEPORT_BUTTON)
         if refusal := await node_helpers.answer_instance_prompts([client], safety_delay, POLL_INTERVAL):
             refusals.append(refusal)
             return False
@@ -256,8 +310,8 @@ async def _use_list_sequentially(
 async def run(machine, clients: list, params: dict) -> str:
     """
     APIs: client.zone_name(), client.teleport(XYZ), client.is_in_npc_range(),
-          game_keys.press(client, GameAction.INTERACT), node_helpers.is_visible_by_path(),
-          node_helpers.get_text_by_path(), node_helpers.click_by_path()
+          node_helpers.press_until_shown(client, GameAction.INTERACT), node_helpers.is_visible_by_path(),
+          node_helpers.get_text_by_path(), node_helpers.click_by_path(), click_until_shown()
 
     Params are whatever the caller resolved: the two zones, the object's coordinates, and
     zone_list_entry plus zone_list_aliases -- every text the row might read, the first of them
@@ -272,23 +326,25 @@ async def run(machine, clients: list, params: dict) -> str:
       3. Retry loop (MAX_RETRIES): teleport to interact_xyz, wait for the interact
          prompt. If it does not appear, teleport to reset_xyz and retry.
          Return FAILURE if the prompt never appeared.
-      4. Press X on all clients to open the zone list.
-      5. Wait for the zone list UI to open (UNIVERSE_TELEPORT_BUTTON visible on all
-         clients). Return FAILURE if it never appears within Safety Delay.
+      4–5. Press X until the zone list shows (UNIVERSE_TELEPORT_BUTTON visible), again,
+         Safety Delay apart, while the interact prompt still shows and the list does not.
+         Return FAILURE if it never opens on a client within TRIGGER_TIMEOUT.
       6. For each client in parallel: navigate pages searching for zone_list_entry, a
          substring pass over every page before a fuzzy pass is ever allowed to (see
-         _select_zone). After each failed page, click Next and wait for the page to
-         change. A visited-signature set detects when all pages have been cycled through
+         _select_zone). After each failed page, click Next until the page changes. A visited-signature set detects when all pages have been cycled through
          (the list wraps circularly — Next/Prev are never disabled). If not found on
          any page, click cancel on all clients and return FAILURE.
-      7. Click the teleport button on all clients, then confirm the dungeon exit warning
-         if the list was used from inside a dungeon.
+      7. Click Teleport until the list closes, a loading screen starts or a dialog comes up,
+         again while none has. A client on which none ever does cancels its list; FAILURE if
+         that is every client. Then confirm the dungeon exit warning if the list was used
+         from inside a dungeon.
       8. Wait for all clients to reach to_zone within ZONE_CHANGE_TIMEOUT.
          Return FAILURE if timed out.
       9. Return SUCCESS.
 
     FAILURE: clients not in zone; interact prompt never appeared after MAX_RETRIES; zone list
-    UI never opened; the row not found on any page; zone change timed out.
+    UI never opened; the row not found on any page; Teleport never took on any client; zone
+    change timed out.
     """
     zone: str = params["zone"]
     to_zone: str = params["to_zone"]
@@ -325,17 +381,13 @@ async def run(machine, clients: list, params: dict) -> str:
     ):
         return "FAILURE"
 
-    # 4. Press X to open the zone list.
+    # 4–5. Press X until the zone list opens, again for any client whose press was dropped.
     machine.log("Pressing X to open zone list", logging.DEBUG)
-    await asyncio.gather(*[game_keys.press(c, GameAction.INTERACT, 0.1) for c in clients])
-
-    # 5. Wait for zone list UI to open.
-    async def _list_open() -> bool:
-        results = await asyncio.gather(*[node_helpers.is_visible_by_path(c, UNIVERSE_TELEPORT_BUTTON) for c in clients])
-        return all(results)
-
-    if not await node_helpers.poll_until(_list_open, safety_delay, POLL_INTERVAL):
-        machine.log("FAILURE: zone list UI never opened after pressing X", logging.WARNING)
+    numbers = walking.player_numbers(machine, clients)
+    opened = await asyncio.gather(*[_open_list(c, safety_delay) for c in clients])
+    if not all(opened):
+        closed = [n for n, ok in zip(numbers, opened) if not ok]
+        machine.log(f"FAILURE: the zone list never opened for player(s) {closed} after pressing X", logging.WARNING)
         return "FAILURE"
 
     machine.log(f"Zone list open; searching for {zone_list_entry!r}", logging.DEBUG)
@@ -352,8 +404,16 @@ async def run(machine, clients: list, params: dict) -> str:
 
     machine.log(f"Entry {zone_list_entry!r} selected; clicking teleport button", logging.DEBUG)
 
-    # 7. Click the teleport button.
-    await asyncio.gather(*[node_helpers.click_by_path(c, UNIVERSE_TELEPORT_BUTTON) for c in clients])
+    # 7. Click Teleport until each teleport is under way. A client whose never is cancels its
+    #    list and is left to the arrival check, which can still bring it to a groupmate.
+    sent = await asyncio.gather(*[_teleport(c, safety_delay) for c in clients])
+    if not all(sent):
+        stuck = [n for n, ok in zip(numbers, sent) if not ok]
+        await asyncio.gather(*[_cancel_list(c) for c, ok in zip(clients, sent) if not ok])
+        if not any(sent):
+            machine.log(f"FAILURE: Teleport never took for player(s) {stuck}", logging.WARNING)
+            return "FAILURE"
+        machine.log(f"Teleport never took for player(s) {stuck}; continuing to the arrival check", logging.INFO)
 
     # 7b. Confirm the dungeon exit warning if the list was used from inside a dungeon —
     #     until it is answered the teleport never fires and step 8 times out. Blocking

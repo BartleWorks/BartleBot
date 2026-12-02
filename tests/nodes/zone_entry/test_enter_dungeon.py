@@ -476,8 +476,10 @@ def _teamup_machine(**options) -> FakeMachine:
 class _TeamUpScreen:
     """The sigil's Team-Up flow as the node sees it, for any number of clients.
 
-    Team-Up opens the confirmation window, and an Enter click that lands closes it; the
-    first `dropped` per client are lost. The player then either waits in the queue, with
+    Team-Up opens the confirmation window `window_slow` seconds after a click that lands, the
+    first `teamup_dropped` per client being lost; with `window_open` it is up from the start.
+    An Enter click that lands closes it; the first `dropped` per client are lost. With
+    `checkbox_grayed`, the team size boxes refuse their clicks. The player then either waits in the queue, with
     the HUD's label showing, until the dungeon loads after `queue_reads` zone reads, or,
     as the last player to make a team, is in the dungeon at once (`instant`). With
     `ignored`, a landed click closes the window and nothing else happens. The dungeon is
@@ -496,8 +498,16 @@ class _TeamUpScreen:
         ignored=False,
         lands_in="Dungeon",
         loads=False,
+        teamup_dropped=0,
+        window_slow=0.0,
+        window_open=False,
+        checkbox_grayed=False,
     ):
         self.window_appears = window_appears
+        self.teamup_dropped = teamup_dropped
+        self.window_slow = window_slow
+        self.window_open = window_open
+        self.checkbox_grayed = checkbox_grayed
         self.lands_in = lands_in
         self.loads = loads
         self.instant = instant
@@ -510,8 +520,10 @@ class _TeamUpScreen:
     def client(self) -> FakeClient:
         c = FakeClient()
         self.state[c] = {
-            "window": False,
-            "opened": False,
+            "window": self.window_open,
+            "opened": self.window_open,
+            "window_at": None,
+            "teamup_dropped": self.teamup_dropped,
             "queued": False,
             "zone": "Hub",
             "reads": 0,
@@ -540,6 +552,9 @@ class _TeamUpScreen:
 
     async def visible(self, client, path):
         st = self.state[client]
+        if st["window_at"] is not None and asyncio.get_running_loop().time() >= st["window_at"]:
+            st["window"] = st["opened"] = True
+            st["window_at"] = None
         if path == ENTER_TEAMUP_BUTTON_PATH:
             return st["opened"]
         if path == TEAMUP_CONFIRMATION_WINDOW_PATH:
@@ -551,8 +566,14 @@ class _TeamUpScreen:
     async def click(self, client, path):
         st = self.state[client]
         self.clicked.append((client, path, st["window"]))
+        if path in ed._TEAM_SIZE_PATHS.values() and self.checkbox_grayed:
+            self.clicked.pop()
+            return False
         if path == ed.DUNGEON_ENTRANCE_TEAMUP_BUTTON_PATH and self.window_appears:
-            st["window"] = st["opened"] = True
+            if st["teamup_dropped"]:
+                st["teamup_dropped"] -= 1
+            elif st["window_at"] is None:
+                st["window_at"] = asyncio.get_running_loop().time() + self.window_slow
         elif path == ENTER_TEAMUP_BUTTON_PATH and st["window"]:
             if st["dropped"]:
                 st["dropped"] -= 1
@@ -570,6 +591,8 @@ class _TeamUpScreen:
         with contextlib.ExitStack() as stack:
             for p in (
                 patch.object(ed, "POLL_INTERVAL", 0),
+                patch.object(ed, "TRIGGER_TIMEOUT", 0.3),
+                patch_helper("POLL_INTERVAL", 0.01),
                 patch_helper("WINDOW_CLOSE_RETRY_INTERVAL", 0.01),
                 patch.object(nh, "all_at_dungeon_entrance", new=AsyncMock(return_value=True)),
                 patch_helper("is_visible_by_path", side_effect=self.visible),
@@ -608,6 +631,55 @@ async def test_teamup_window_never_appears_fails():
     screen = _TeamUpScreen(window_appears=False)
 
     assert await screen.run([screen.client()]) == "FAILURE"
+
+
+async def test_a_dropped_teamup_click_is_clicked_again_until_its_window_opens():
+    """One click with a Safety Delay's wait used to fail the node on a dropped click."""
+    screen = _TeamUpScreen(teamup_dropped=2)
+
+    assert await screen.run([screen.client()]) == "SUCCESS"
+    assert screen.paths_clicked().count(ed.DUNGEON_ENTRANCE_TEAMUP_BUTTON_PATH) == 3
+
+
+async def test_a_slow_teamup_window_is_waited_for_without_a_second_click():
+    """A click that landed is seen before another goes out on top of it."""
+    screen = _TeamUpScreen(window_slow=0.05)
+
+    assert await screen.run([screen.client()], **{"Safety Delay": 0.2}) == "SUCCESS"
+    assert screen.paths_clicked().count(ed.DUNGEON_ENTRANCE_TEAMUP_BUTTON_PATH) == 1
+
+
+async def test_teamup_is_not_clicked_when_its_window_is_already_open():
+    screen = _TeamUpScreen(window_open=True)
+
+    assert await screen.run([screen.client()]) == "SUCCESS"
+    assert ed.DUNGEON_ENTRANCE_TEAMUP_BUTTON_PATH not in screen.paths_clicked()
+
+
+async def test_a_teamup_window_that_never_opens_names_the_player():
+    machine = _teamup_machine()
+    screen = _TeamUpScreen(teamup_dropped=1000)
+
+    assert await screen.run([screen.client()], machine=machine) == "FAILURE"
+    assert screen.paths_clicked().count(ed.DUNGEON_ENTRANCE_TEAMUP_BUTTON_PATH) > 1
+    assert any("never appeared for player(s) [1]" in msg for msg, _level in machine.logs)
+
+
+async def test_the_team_size_is_ticked_once_and_only_with_the_window_open():
+    """A checkbox: a second click would untick it, and one before the window shows is lost."""
+    screen = _TeamUpScreen(teamup_dropped=1, window_slow=0.02)
+
+    assert await screen.run([screen.client()]) == "SUCCESS"
+    ticks = [window for _c, path, window in screen.clicked if path == TEAMUP_2_PLAYER_CHECKBOX]
+    assert ticks == [True]
+
+
+async def test_a_team_size_box_that_cannot_be_ticked_is_warned_of():
+    machine = _teamup_machine()
+    screen = _TeamUpScreen(checkbox_grayed=True)
+
+    assert await screen.run([screen.client()], machine=machine) == "SUCCESS"
+    assert any("Could not tick the 2-player box for player(s) [1]" in msg for msg, _level in machine.logs)
 
 
 async def _clicked_paths_for(team_size):
