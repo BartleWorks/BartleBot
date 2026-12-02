@@ -10,6 +10,7 @@ import time
 from unittest.mock import AsyncMock
 
 import pytest
+from bartleby.runtime.arbiter import Owner
 from bartleby.runtime.movement.collision import MESH, WALKABLE, Solid
 from bartleby.runtime.movement.route import ZoneFiles, build_planner
 from bartleby.runtime.movement.walk import WalkEnd, WalkResult
@@ -114,6 +115,54 @@ async def test_a_zone_with_no_map_is_no_route_and_nothing_walks(real_walks):
     assert walked[0].result.end is WalkEnd.NO_ROUTE
     assert "no walking map" in walked[0].result.detail
     assert client.inputs == []
+
+
+async def _take_while_walking(machine, client, owner: Owner, *, hold_for: float = 0.05) -> None:
+    """Once *client*'s walk holds it, take it as *owner* from another task for *hold_for* seconds."""
+    while (lease := machine.arbiter.holder(client)) is None or lease.owner is not Owner.MOVEMENT:
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.1)  # under way, not still planning
+    async with machine.arbiter.acquire(client, owner, detail="taking"):
+        await asyncio.sleep(hold_for)
+
+
+async def test_a_walk_taken_for_a_dialogue_press_walks_on_once_it_is_let_go(real_walks):
+    """The run's dialogue watcher leases HOTKEY, above a walk's MOVEMENT (Stage 4 of #301)."""
+    client = _client()
+    machine = _machine()
+
+    walking_task = asyncio.create_task(walking.walk_clients(machine, [client], (1400.0, 1000.0, 0.0)))
+    await _take_while_walking(machine, client, Owner.HOTKEY)
+    (walked,) = await asyncio.wait_for(walking_task, 5.0)
+
+    assert walked.ok
+    assert walked.result.end is WalkEnd.ARRIVED
+    assert any("walk paused for hotkey" in m for m, _ in machine.logs)
+
+
+async def test_a_walk_a_resize_takes_walks_on_too(real_walks):
+    client = _client()
+    machine = _machine()
+
+    walking_task = asyncio.create_task(walking.walk_clients(machine, [client], (1400.0, 1000.0, 0.0)))
+    await _take_while_walking(machine, client, Owner.DISPLAY)
+    (walked,) = await asyncio.wait_for(walking_task, 5.0)
+
+    assert walked.ok
+
+
+@pytest.mark.parametrize("owner", [Owner.COMBAT, Owner.RECOVERY])
+async def test_a_walk_a_fight_or_a_relog_takes_is_over(real_walks, owner):
+    client = _client()
+    machine = _machine()
+
+    walking_task = asyncio.create_task(walking.walk_clients(machine, [client], (3800.0, 1000.0, 0.0)))
+    await _take_while_walking(machine, client, owner)
+    (walked,) = await asyncio.wait_for(walking_task, 5.0)
+
+    assert not walked.ok
+    assert walked.result.end is WalkEnd.BLOCKED
+    assert "its movement was taken" in walked.result.detail
 
 
 async def test_a_zone_change_on_the_way_is_reported_and_is_not_arriving(real_walks):

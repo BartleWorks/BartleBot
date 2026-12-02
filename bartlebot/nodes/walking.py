@@ -3,7 +3,9 @@
 Every move a node makes inside a zone goes through :func:`walk_clients`: each client walks
 from where it stands, all at once, each under a movement lease on the run's one arbiter
 (``machine.arbiter``), on a planner of its own from the zone maps core ships. A walk never
-teleports, and a walk that fails says where (``WalkResult.describe``).
+teleports, and a walk that fails says where (``WalkResult.describe``). A walk another owner
+takes its client from for a moment (a dialogue press, a resize) waits for it and walks on; one a
+fight, a relog or a stop takes from it is over (:data:`RESUMES_BELOW`).
 
 :func:`hop` is the one position write in BartleBot: Teleport to XYZ's few steps past a closed
 gate, never farther than :data:`HOP_MAX` from where the wizard stands
@@ -29,7 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from bartleby.runtime import run_trace
-from bartleby.runtime.arbiter import Busy, LeaseLost, Owner
+from bartleby.runtime.arbiter import Busy, LeaseLost, Owner, Preempted
 from bartleby.runtime.clients import game_keys, group_manager
 from bartleby.runtime.movement import zone_maps
 from bartleby.runtime.movement.patrols import Patrol, distance_to_segments, segments
@@ -238,6 +240,14 @@ def span_errors(states) -> list[tuple[str, str]]:
     return [(s.label or s.id, e) for s in states if (e := span_error(s)) is not None]
 
 
+#: A walk whose client is taken by an owner below this waits for the client and walks on from
+#: where it stands: a dialogue press (``Owner.HOTKEY``) or a resize (``Owner.DISPLAY``) takes a
+#: moment, and once it lets go the walk still has somewhere to be. A fight or a relog takes the
+#: client for good: ambient combat cancels the node and runs it again, and a relog is the
+#: recovery. BartleBuddy's follower resumes the same way (core's ``movement/follow.py``).
+RESUMES_BELOW = Owner.COMBAT
+
+
 @dataclass
 class Walked:
     """One client's walk: core's result, whether the goal lay in one of the zone's exits, and
@@ -387,32 +397,48 @@ async def _walk_or_port(  # noqa: PLR0913 - _walk_one's arguments, passed on
     ticked = (lambda _tick: call.short(client)) if asks else None
     walker = RouteWalker(client, planner, avoid=avoid, watch_mobs=avoid, read=read, label=f"P{number}", on_tick=ticked)
     ported = False
+    resumed = 0
+
+    async def leased_walk() -> WalkResult:
+        nonlocal ported
+        async with machine.arbiter.acquire(client, Owner.MOVEMENT, detail="walking") as lease:
+            if asks and not resumed:
+                result = await walker.walk(lease, walk_to, longest=PORT_LONGEST, reach=reach)
+                if result.end is WalkEnd.TOO_LONG:
+                    call.long(client)
+                    ported = await _port_or_walk(machine, call, client, number, zone, planner, goal, avoid, result)
+                    # From where it landed, or on the plan kept from where it stands: the same
+                    # walker, with no longest, so the walk after a port never ports again.
+                    result = await walker.walk(lease, walk_to, reach=reach)
+            else:
+                # A walk resumed asks about a port no more: it asked, or walks into a fight or an exit.
+                result = await walker.walk(lease, walk_to, fight=fight, spare=spare, reach=reach)
+            if approach and (front := _in_front(result)) is not None:
+                # The point is inside the object the client lists, so it is closed: stand
+                # at its edge instead, where its prompt shows (Stage 4 of #322).
+                machine.log(
+                    f"P{number}: the point is inside {result.no_route.gate}; walking to its edge",
+                    logging.DEBUG,
+                )
+                result = await walker.walk(lease, front)
+        return result
+
     with run_trace.span("walk", client=client, zone=zone, goal=[round(v) for v in goal], fight=fight):
-        try:
-            async with machine.arbiter.acquire(client, Owner.MOVEMENT, detail="walking") as lease:
-                if asks:
-                    result = await walker.walk(lease, walk_to, longest=PORT_LONGEST, reach=reach)
-                    if result.end is WalkEnd.TOO_LONG:
-                        call.long(client)
-                        ported = await _port_or_walk(machine, call, client, number, zone, planner, goal, avoid, result)
-                        # From where it landed, or on the plan kept from where it stands: the same
-                        # walker, with no longest, so the walk after a port never ports again.
-                        result = await walker.walk(lease, walk_to, reach=reach)
-                else:
-                    result = await walker.walk(lease, walk_to, fight=fight, spare=spare, reach=reach)
-                if approach and (front := _in_front(result)) is not None:
-                    # The point is inside the object the client lists, so it is closed: stand
-                    # at its edge instead, where its prompt shows (Stage 4 of #322).
-                    machine.log(
-                        f"P{number}: the point is inside {result.no_route.gate}; walking to its edge",
-                        logging.DEBUG,
-                    )
-                    result = await walker.walk(lease, front)
-        except LeaseLost as lost:
-            # Another owner took the client (a stop, or a higher priority): the walk is over.
-            pos = await client.body.position()
-            here = (pos.x, pos.y, pos.z)
-            result = _not_walked(WalkEnd.BLOCKED, zone, here, goal, f"its movement was taken: {lost}")
+        while True:
+            try:
+                result = await leased_walk()
+                break
+            except Preempted as lost:
+                if lost.by >= RESUMES_BELOW:
+                    result = await _taken(client, zone, goal, lost)
+                    break
+                # Taken for a moment: wait for the client, then walk on from where it stands.
+                resumed += 1
+                machine.log(f"P{number}: walk paused for {lost.by.label}; walking on once it is done", logging.DEBUG)
+                await machine.arbiter.wait_free(client)
+            except LeaseLost as lost:
+                result = await _taken(client, zone, goal, lost)
+                break
         run_trace.note(
             end=result.end.value,
             distance=round(sum(_flat(a, b) for a, b in zip(result.trail, result.trail[1:]))),
@@ -426,8 +452,16 @@ async def _walk_or_port(  # noqa: PLR0913 - _walk_one's arguments, passed on
             mob_read_max=round(read.mob_longest, 3),
             list_read_s=round(read.list_seconds, 3),
             ported=ported,
+            resumed=resumed,
         )
     return result, Walked(result, into_exit, fight)
+
+
+async def _taken(client, zone: str, goal, lost: LeaseLost) -> WalkResult:
+    """A walk over because another owner took its client for good: a fight, a relog or a stop."""
+    pos = await client.body.position()
+    here = (pos.x, pos.y, pos.z)
+    return _not_walked(WalkEnd.BLOCKED, zone, here, goal, f"its movement was taken: {lost}")
 
 
 class _Call:
