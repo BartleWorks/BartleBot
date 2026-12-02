@@ -13,6 +13,7 @@ from bartlebot.nodes import node_helpers, walking
 from bartlebot.nodes.combat_runner import (
     FightCenter,
     LateJoin,
+    casting_hold,
     duel_center,
     join_fight,
     join_late,
@@ -297,6 +298,7 @@ async def run(machine, clients: list, params: dict) -> str:
             order=order,
             joins={clients[n - 1]: task for n, task in late.items()},
             round_hold=hold if late else None,
+            hold=casting_hold(machine),
         )
     finally:
         for task in [*waits.values(), *late.values()]:

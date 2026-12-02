@@ -7,7 +7,8 @@ four levels of ``combat_resolution``; the chat-log drop poll after a fight, thro
 machine's baselines; and joining a fight already under way (:class:`FightCenter`,
 :func:`join_fight`). ``handle_combat`` and the ambient watcher use both. A combat order's
 players wait their turn to join short of the fight (:func:`wait_turn_near`), and a player
-who joins in a later round waits there for it (:func:`join_late`).
+who joins in a later round waits there for it (:func:`join_late`). Both make each round
+under :func:`casting_hold`.
 """
 
 import asyncio
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
+from bartleby.runtime.arbiter import Owner
 from bartleby.runtime.combat.hold import RoundHold
 from bartleby.runtime.combat.late_join import wait_for_planning
 from bartleby.runtime.movement.patrols import Patrol, distance_to_segments, segments
@@ -43,6 +45,20 @@ logger = logging.getLogger(__name__)
 
 #: Spelled as ``combat_resolution.LAST_RESORT_SOURCE``, which this module cannot import at load.
 _BUILTIN_SOURCE = "BartleBot built-in default"
+
+
+#: The detail a fight round's lease, and an idle-popup flee's, is traced with.
+CASTING = "casting"
+
+
+def casting_hold(machine) -> Callable:
+    """What each round of a run's fight is made under: ``Owner.COMBAT`` on the run's arbiter.
+
+    A round's reads, its card clicks and a flee all happen inside it, and between rounds the
+    client is free (epic #301's decision). Handed to core's ``run_fight(hold=)`` and
+    ``CombatRun(hold=)``.
+    """
+    return lambda client: machine.arbiter.acquire(client, Owner.COMBAT, detail=CASTING)
 
 
 class ResolvedCombat(NamedTuple):

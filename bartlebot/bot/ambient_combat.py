@@ -194,6 +194,7 @@ class AmbientSession:
             {c: self._slot[c] + 1 for c in clients},
             machine.log,
             AMBIENT_COMBAT_MAX_DURATION,
+            hold=combat_runner.casting_hold(machine),
             order=order,
             round_hold=rounds,
         )

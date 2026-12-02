@@ -5,6 +5,7 @@ import logging
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
+from bartleby.runtime.arbiter import Owner
 from bartleby.runtime.combat import fight as core_fight
 from bartleby.shared.strategy_models import EntryStep, one_at_a_time
 from wizwalker import XYZ
@@ -912,6 +913,25 @@ async def test_the_fight_is_given_what_is_left_of_max_duration():
 
     assert 590 < limited <= 600
     assert unlimited is None
+
+
+async def test_each_round_of_the_fight_is_made_under_a_combat_lease():
+    client = FakeClient()
+    client.find_closest_mob.return_value = FakeEntity()
+    client.in_battle.return_value = True
+    machine = FakeMachine()
+    finished = core_fight.FightResult(core_fight.FightEnd.FINISHED, [])
+    with (
+        patch.object(hc, "run_fight", AsyncMock(return_value=finished)) as run_fight,
+        patch("bartlebot.game.drop_detection.snapshot_chat", new=AsyncMock(return_value="")),
+        patch.object(combat_runner, "POLL_INTERVAL", 0),
+    ):
+        await hc.run(machine, [client], _DEFAULT_PARAMS)
+
+    hold = run_fight.await_args.kwargs["hold"]
+    async with hold(client) as lease:
+        assert machine.arbiter.holder(client) is lease
+        assert (lease.owner, lease.detail) == (Owner.COMBAT, "casting")
 
 
 async def test_a_fled_fight_counts_toward_the_flee_limit():
