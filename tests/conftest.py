@@ -24,6 +24,7 @@ from wizwalker.memory import DuelPhase
 
 from bartlebot.paths import project_root
 from tests.node_helper_patches import patch_helper
+from tests.press_guard import guarded
 
 # ---------------------------------------------------------------------------
 # API drift guard
@@ -118,7 +119,8 @@ class FakeClient:
         self.is_loading = AsyncMock(return_value=False)
         self.is_in_npc_range = AsyncMock(return_value=False)
         self.is_in_dialog = AsyncMock(return_value=False)
-        self.send_key = AsyncMock()
+        # The inputs are guarded: a node test fails on one sent under no lease (tests/press_guard.py).
+        self.send_key = guarded(self, "send_key")
         # No game behind it to read key bindings from: the shipped defaults, so X is Interact.
         game_keys.use_map(self, KeyMap.defaults())
         self.find_closest_mob = AsyncMock(return_value=None)
@@ -142,7 +144,8 @@ class FakeClient:
         self.calc_mana_ratio = AsyncMock(return_value=1.0)
         self.has_potion = AsyncMock(return_value=True)
         self.use_potion_if_needed = AsyncMock()
-        self.use_potion = AsyncMock(return_value=True)
+        self.use_potion = guarded(self, "use_potion")
+        self.use_potion.return_value = True
         self.stats = MagicMock()
         self.stats.potion_max = AsyncMock(return_value=10)
         self.stats.potion_charge = AsyncMock(return_value=10)
@@ -156,7 +159,8 @@ class FakeClient:
         self.mouse_handler = MagicMock()
         self.mouse_handler.__aenter__ = AsyncMock(return_value=None)
         self.mouse_handler.__aexit__ = AsyncMock(return_value=False)
-        self.mouse_handler.click_window = AsyncMock()
+        self.mouse_handler.click_window = guarded(self, "mouse_handler.click_window")
+        self.mouse_handler.click = guarded(self, "mouse_handler.click")
         self.get_base_entities_with_vague_name = AsyncMock(return_value=[])
         self.get_base_entities_with_predicate = AsyncMock(return_value=[])
         # Distinct per instance, like window_handle, so each FakeClient looks like a
@@ -262,6 +266,9 @@ def see_each_other(*clients: "FakeClient") -> None:
 class FakeMachine:
     """Minimal stub for BotMachine that records logs and drops."""
 
+    #: Where a FakeMachine's arbiter comes from: a node test's press guard makes it its own.
+    make_arbiter = Arbiter
+
     def __init__(self, bot_config=None, options: dict | None = None):
         self.bot_config = bot_config
         self._options = options or {}
@@ -287,8 +294,9 @@ class FakeMachine:
         self.node_scratch: dict[str, object] = {}
         # The real record, retaining as it does mid-run, so node tests exercise its rules.
         self.together = sightings.TogetherRecord()
-        # The run's arbiter, as BotMachine has, for the movement lease every walk takes.
-        self.arbiter = Arbiter()
+        # The run's arbiter, as BotMachine has, for the movement lease every walk takes. A node
+        # test's is the one its presses are leased on (tests/nodes/conftest.py).
+        self.arbiter = type(self).make_arbiter()
 
     def note_sightings(self, result) -> None:
         self.together.note(result)

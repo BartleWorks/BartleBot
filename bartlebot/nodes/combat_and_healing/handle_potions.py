@@ -14,6 +14,7 @@ from bartleby.runtime.paths import (
     POTION_FILL_ALL_PATH,
     POTION_SHOP_BASE_PATH,
 )
+from bartleby.runtime.press_leases import press_lease
 from wizwalker import XYZ
 
 from bartlebot.clients import port_map
@@ -722,9 +723,9 @@ async def _use_potion(client) -> bool:
     use_potion() rather than use_potion_if_needed(): the caller has already decided this
     client needs one, and use_potion_if_needed() re-checks against its own fixed defaults
     (20% health, 10% mana). The installed WizSprinter use_potion() doesn't activate the
-    hook itself.
+    hook itself. A send of WizSprinter's, so it takes the run's press lease itself (press_lease).
     """
-    async with client.mouse_handler:
+    async with press_lease(client), client.mouse_handler:
         return await client.use_potion()
 
 

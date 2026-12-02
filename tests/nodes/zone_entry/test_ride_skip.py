@@ -25,7 +25,7 @@ class _Passenger(FakeClient):
         self.zone_name = AsyncMock(side_effect=lambda: self.where)
         self.is_in_npc_range = AsyncMock(side_effect=lambda: self.where == _FLIGHT and not self.loads_left)
         self.is_loading = AsyncMock(side_effect=self._loading)
-        self.send_key = AsyncMock(side_effect=self._key)
+        self.send_key.side_effect = self._key  # still guarded (tests/press_guard.py)
 
     def _key(self, key, delay) -> None:
         if key == Keycode.X:

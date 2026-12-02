@@ -43,6 +43,28 @@ spawns, raises `VariableWriteRefused` -- and a node that writes from its own tas
 wrong: the value would change with nothing on the canvas to say so. A node that needs to
 remember something for a later branch returns a value and lets an edge route on it.
 
+## Pressing under a lease
+
+Every key and click a run sends goes under an arbiter lease (epic #301), and a node gets one
+without asking. `BotMachine.run` installs `machine.press_hold` for every task of the run, so each
+press through core's helpers (`click_by_path`, `click_window`, `game_keys.press`,
+`press_until_shown`, `click_until_gone`, a dialogue page, the friends list) takes an
+`Owner.HOTKEY` lease, "press", for itself alone, and lets it go before the helper waits for the
+game: the dialogue watcher, and a resize, still get the client between presses (core's
+`bartleby/runtime/press_leases.py`).
+
+- **A send of the node's own takes `press_lease(client)`** around it: a raw `client.send_key`,
+  or a WizSprinter call that clicks, such as `use_potion` (`handle_potions._use_potion`,
+  `housing.open_page`'s Esc).
+- **A step that must read and click under one lease holds it around the step**, as deck apply
+  does (`machine.arbiter.acquire(client, Owner.HOTKEY, detail=...)`), and the presses inside
+  take nothing more. Only a click aimed at a position read earlier needs one: every click by path
+  reads its window at the click. Never around a wait for the game, and never around a walk:
+  `walk_clients` raises rather than wait on a lease its own caller holds.
+- **A press a fight or a recovery takes reruns the node**, as ambient combat's cancel does
+  (`bartlebot/bot/CLAUDE.md`).
+- **The press guard holds every node test to it** (`tests/press_guard.py`, `tests/CLAUDE.md`).
+
 ## Moving a client
 
 **A node moves a client inside a zone by walking it, through `walking.walk_clients`**

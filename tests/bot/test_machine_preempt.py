@@ -12,9 +12,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from bartleby.runtime.arbiter import Arbiter, Owner
+from bartleby.runtime.clients import game_keys
 from bartleby.runtime.combat import fight as core_fight
+from bartleby.runtime.game.key_bindings import GameAction
 
-from bartlebot.bot.machine import BotMachine
+from bartlebot.bot.machine import PRESS, BotMachine
 from bartlebot.nodes import combat_runner
 from tests.conftest import FakeClient
 from tests.node_helper_patches import set_helper
@@ -292,3 +294,76 @@ async def test_a_step_whose_lease_is_revoked_mid_run_is_the_nodes_failure():
 
     assert transitions[0] == ("a", "FAILURE", "b")
     assert node.runs == 1
+
+
+# --- a node's presses (Stage 5 of #301) -------------------------------------------------------
+
+
+def _recording_keys(machine: BotMachine, client, *, slow: asyncio.Event | None = None) -> list:
+    """Record, for each key *client* is sent, who held it then; with *slow*, the first key waits."""
+    seen: list = []
+
+    async def send_key(*_args, **_kwargs):
+        lease = machine.arbiter.holder(client)
+        seen.append(None if lease is None else (lease.owner, lease.detail))
+        if slow is not None and len(seen) == 1:
+            slow.set()
+            await asyncio.sleep(10)
+
+    client.send_key = AsyncMock(side_effect=send_key)
+    return seen
+
+
+async def test_every_press_a_node_makes_in_a_run_takes_a_lease_for_itself():
+    """machine.press_hold, installed by run() for the node's task and those it starts."""
+    client = FakeClient()
+
+    async def presses(machine, _clients, _params):
+        await game_keys.press(client, GameAction.INTERACT)
+        await asyncio.create_task(game_keys.press(client, GameAction.INTERACT))
+        assert machine.arbiter.holder(client) is None, "a press's lease outlived it"
+        return "SUCCESS"
+
+    machine, _ = _machine(presses, clients=[client])
+    seen = _recording_keys(machine, client)
+    task = asyncio.create_task(machine.run())
+    await _until(lambda: machine.state == "b")
+    await _finish(machine, task)
+
+    assert seen == [(Owner.HOTKEY, PRESS), (Owner.HOTKEY, PRESS)]
+
+
+async def test_a_press_a_fight_takes_runs_its_node_again():
+    client = FakeClient()
+    pressing = asyncio.Event()
+    runs = 0
+
+    async def presses(_machine, _clients, _params):
+        nonlocal runs
+        runs += 1
+        await game_keys.press(client, GameAction.INTERACT)
+        return "SUCCESS"
+
+    machine, transitions = _machine(presses, clients=[client])
+    seen = _recording_keys(machine, client, slow=pressing)
+    task = asyncio.create_task(machine.run())
+    await pressing.wait()
+
+    await _take(machine, client, Owner.COMBAT)
+    await _until(lambda: machine.state == "b")
+    await _finish(machine, task)
+
+    assert runs == 2
+    assert transitions[0] == ("a", "SUCCESS", "b")
+    assert len(seen) == 2
+
+
+async def test_a_press_outside_a_run_takes_no_lease():
+    """The hold is the run's: nothing is installed for code the run did not start."""
+    client = FakeClient()
+    machine, _ = _machine(_done_node, clients=[client])
+    seen = _recording_keys(machine, client)
+
+    await game_keys.press(client, GameAction.INTERACT)
+
+    assert seen == [None]

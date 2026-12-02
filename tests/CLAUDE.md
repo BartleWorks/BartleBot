@@ -29,6 +29,13 @@ What every change ships with here. The ways this suite goes slow or flaky are co
   of `wiz_navigator`. Its one exception, the free camera's own position, is named in the test
   with its reason, and an exception that matches nothing fails (Stage 7 of #322).
 - Test doubles in `tests/conftest.py`: `FakeClient`, `FakeMachine`, `FakeEntity`
+- **Every node test runs under the press guard** (`tests/nodes/conftest.py`,
+  `tests/press_guard.py`), and fails on a key or click its node sent under no lease. The run's
+  press hold is installed, so a press through core's helpers is leased as in a run; what fails
+  is a send of the node's own outside `press_lease` or a step's lease. `FakeClient`'s inputs
+  (`send_key`, `mouse_handler.click_window` and `click`, `use_potion`) are the guarded ones: a
+  test that gives one a behavior of its own keeps it guarded with `press_guard.guarded(client,
+  name)` and sets its `side_effect`, rather than putting a plain `AsyncMock` in its place.
 - No Wizard101 process needed — all node tests use `FakeClient`
 - `FakeMachine.get_option()` returns 0 for unknown options to avoid real delays
 - **What a strategy casts** is a `tests/strategies/fight.py` test: describe a `Fight` (the

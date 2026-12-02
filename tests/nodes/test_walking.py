@@ -661,7 +661,7 @@ async def test_a_fight_met_on_a_walk_by_hand_waits_for_nothing(monkeypatch):
     machine = _machine()
     started = time.monotonic()
 
-    await walking.walk_clients(machine, [object()], (1.0, 2.0, 3.0), wait_for_preempt=False)
+    await walking.walk_clients(machine, [FakeClient()], (1.0, 2.0, 3.0), wait_for_preempt=False)
 
     assert time.monotonic() - started < 1.0
     assert any("a fight started on the walk" in m for m, _ in machine.logs)
@@ -958,3 +958,15 @@ async def test_a_goal_gone_before_the_walk_is_arrived_with_nothing_walked(real_w
 
     assert walked.ok and "gone" in walked.result.detail
     assert client.inputs == []
+
+
+async def test_a_walk_inside_a_lease_its_code_holds_refuses_rather_than_waiting_on_itself():
+    """Its client's walk would wait behind that lease forever (Stage 5 of #301)."""
+    client = FakeClient()
+    machine = FakeMachine()
+
+    async with machine.arbiter.acquire(client, Owner.HOTKEY, detail="step"):
+        with pytest.raises(RuntimeError, match="inside a lease"):
+            await asyncio.wait_for(walking.walk_clients(machine, [client], (1.0, 2.0, 0.0)), 1.0)
+
+    assert not client.walk_to.await_count

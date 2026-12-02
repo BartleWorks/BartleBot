@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bartleby.runtime.press_leases import press_hold
 
 from bartlebot.controller import run as run_module
 from bartlebot.controller.run import Run
@@ -27,6 +28,9 @@ class _Machine:
 
     def stop(self) -> None:
         self.is_stopped = True
+
+    def press_hold(self, _client):
+        raise AssertionError("not pressed here")
 
 
 class _Harness:
@@ -43,6 +47,7 @@ class _Harness:
         self.setup_release = asyncio.Event()
         self.setup_cancelled = False
         self.setup_finished = False
+        self.setup_hold = None
 
     def __getattr__(self, name):
         mock = MagicMock()
@@ -50,6 +55,7 @@ class _Harness:
         return mock
 
     async def _run_pre_run_setup(self) -> None:
+        self.setup_hold = press_hold()
         self.setup_started.set()
         try:
             await self.setup_release.wait()
@@ -121,3 +127,17 @@ async def test_cancelling_the_bot_task_itself_still_propagates():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert harness._current_machine is None
+
+
+async def test_the_setup_presses_under_the_machines_press_hold():
+    """The deck apply, the group and the port survey press under leases as the run's nodes do (Stage 5 of #301)."""
+    harness = _Harness()
+    task = asyncio.create_task(harness._start_bot())
+    await harness.setup_started.wait()
+    machine = harness._current_machine
+
+    harness.setup_release.set()
+    await asyncio.wait_for(task, timeout=1.0)
+
+    assert harness.setup_hold == machine.press_hold
+    assert press_hold() is None, "the hold outlived the setup's start"

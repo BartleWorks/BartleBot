@@ -10,9 +10,11 @@ client cannot take the others down with it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from unittest.mock import MagicMock
 
 import pytest
+from bartleby.runtime.arbiter import Owner, Preempted
 from bartleby.shared.strategy_models import DeckData
 
 from bartlebot.combat.deck_io import DeckPageLocked
@@ -25,13 +27,23 @@ class PreRunDeckHarness(Decks):
     def __init__(self, clients: list) -> None:
         client_manager = MagicMock()
         client_manager.clients = clients
-        super().__init__(
-            MagicMock(), client_manager, MagicMock(loaded_config=MagicMock(id="bot-1")), hold=self._no_lease
-        )
+        super().__init__(MagicMock(), client_manager, MagicMock(loaded_config=MagicMock(id="bot-1")), hold=self._held)
+        #: Each lease taken, as (client, detail), and the clients held right now.
+        self.holds: list[tuple[object, str]] = []
+        self.holding: set[object] = set()
+        #: Raised on taking a lease on that client, as a lost one would be.
+        self.lose: dict[object, Exception] = {}
 
-    @staticmethod
-    def _no_lease(client, detail):
-        raise AssertionError(f"the pre-run apply took a lease ({detail}): it leases from Stage 5 of #301")
+    @contextlib.asynccontextmanager
+    async def _held(self, client, detail: str):
+        self.holds.append((client, detail))
+        if client in self.lose:
+            raise self.lose[client]
+        self.holding.add(client)
+        try:
+            yield
+        finally:
+            self.holding.discard(client)
 
 
 @pytest.fixture
@@ -258,3 +270,39 @@ async def test_all_applies_complete_before_returning(strategy, monkeypatch):
     await PreRunDeckHarness(["c1", "c2", "c3"]).apply_pre_run_decks()
 
     assert sorted(done) == ["c1", "c2", "c3"]
+
+
+# ---------------------------------------------------------------------------
+# Leases (Stage 5 of #301)
+# ---------------------------------------------------------------------------
+
+
+async def test_each_apply_runs_whole_inside_a_lease_on_its_own_client(strategy, monkeypatch):
+    """deck_io clicks where it read a page's icons settle: the read and the clicks share one lease."""
+    import bartlebot.controller.decks as deck_module  # noqa: PLC0415
+
+    harness = PreRunDeckHarness(["c1", "c2"])
+    held_during: list[tuple[object, bool]] = []
+
+    async def _apply(client, deck, slot=None):
+        held_during.append((client, client in harness.holding))
+
+    monkeypatch.setattr(deck_module, "apply_deck", _apply)
+    strategy.player_decks = {1: _deck(1), 2: _deck(2)}
+
+    await harness.apply_pre_run_decks()
+
+    assert sorted(harness.holds) == [("c1", "deck apply"), ("c2", "deck apply")]
+    assert sorted(held_during) == [("c1", True), ("c2", True)]
+    assert harness.holding == set()
+
+
+async def test_a_lease_lost_skips_that_deck_and_the_others_go_on(strategy, applies, caplog):
+    harness = PreRunDeckHarness(["c1", "c2"])
+    harness.lose["c1"] = Preempted(Owner.COMBAT)
+    strategy.player_decks = {1: _deck(1), 2: _deck(2)}
+
+    await harness.apply_pre_run_decks()
+
+    assert [c for c, _ in applies] == ["c2"]
+    assert "Deck for slot 1 not applied: preempted by COMBAT" in caplog.text

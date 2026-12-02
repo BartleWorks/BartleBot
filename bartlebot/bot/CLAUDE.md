@@ -33,7 +33,8 @@ none, and neither do waits for the game. The trace names each input's lease, and
 | the idle popup's Flee | `COMBAT` "casting" | `_flee_idle_popups` |
 | an ambient dialogue press | `HOTKEY` "dialogue", skipping a held client | core's `advance_dialogue(wait=False)`, from `_ambient_dialog_watcher` |
 | a relog, Quit to back in the world | `RECOVERY` "relog" | `nodes/utility/relog.py`'s `log_out_and_in`, for the node and crash recovery |
-| a node's own click steps, and the pre-run's deck apply | none yet: `HOTKEY`, by `machine.hold` | Stage 5 of #301 (#362) |
+| every other press of the run: a node's, the pre-run's group and port survey, a regroup | `HOTKEY` "press", one press at a time | `machine.press_hold`, installed by `run()` for its tasks and by the controller for the pre-run (core's `press_leases`) |
+| the pre-run's deck apply, its settle reads and clicks | `HOTKEY` "deck apply", the whole apply | `controller/decks.py` |
 
 Outside a run, the editor's deck import and apply and the friend name field's read take
 `HOTKEY` on the same arbiter (`controller/decks.py`, `AppController`).
@@ -47,8 +48,9 @@ Outside a run, the editor's deck import and apply and the friend name field's re
   lease is its FAILURE.
 - **The health monitor presses nothing**, so it takes no lease: its answer to a disconnect modal
   is to kill the process. The restricted-zone stop takes none either, and waits for none.
-- **Crash recovery's relaunch presses with none**: the client it drives through login and
-  character select is not yet a client of the run, and the controller holds resizes for the batch.
+- **Crash recovery's relaunch posts its keys with none**: the client it drives through login
+  and character select is not yet a client of the run, and the controller holds resizes for the
+  batch. A click it makes through core's helpers takes the run's press lease like any other.
 
 ## Callback guards in BotMachine
 
