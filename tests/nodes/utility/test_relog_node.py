@@ -343,6 +343,9 @@ class TestSuccessPath:
         assert game.plays >= 1
         assert game.screen == "world"
 
+    # A known flake (#364): fails under -n auto load, and passes alone.
+    # See tests/CLAUDE.md, "Known flakes are marked".
+    @pytest.mark.flaky(reruns=2)
     async def test_every_player_is_relogged_by_default(self, machine, games):
         clients, made = games({}, {}, {})
         assert await relog_node.run(machine, clients, {}) == "SUCCESS"
