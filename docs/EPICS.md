@@ -693,7 +693,7 @@ middle of a card click or a quicksell page. https://claude.ai/artifact/MuhGHJT2N
 | 3.5 | #366 | keep the walk planner's worker threads from stalling the event loop (added by Stage 1's numbers) | landed: route search compiled (core 0.19.0) |
 | 4 | #361 | combat, the watchers that press and recovery under leases; the holder in the run trace | landed: not yet run in game (core 0.19.1) |
 | 5 | #362 | every node's clicks under a lease, through `machine.hold` (after `click-retries`) | landed: a lease per press, not yet run in game (core 0.19.2) |
-| 6 | #363 | resize during a run, down to the run floor (after core #44) | |
+| 6 | #363 | resize during a run, down to the run floor (after core #44) | landed: floor 800x600 and 854x480, not yet run in game (core 0.19.3) |
 
 No feature doc yet. `bartlebot/bot/CLAUDE.md`, *The arbiter is handed in* and *Which owner
 each part of a run takes*, `bartlebot/nodes/CLAUDE.md`, *Pressing under a lease*, and the docstrings of `clients/authoring_tools.py` and
@@ -701,7 +701,10 @@ each part of a run takes*, `bartlebot/nodes/CLAUDE.md`, *Pressing under a lease*
 `bartleby/runtime/CLAUDE.md`, *Every input goes through an arbiter lease*, is the rule, and its
 `press_leases.py` how a run's presses take one each. `tests/press_guard.py` fails a node test that
 sends under none.
-`tools/run_trace_report.py`'s *Leases* lists what a traced run still sent with none.
+`tools/run_trace_report.py`'s *Leases* lists what a traced run still sent with none, and its
+*Resizes* any input sent to a game while it resized. `controller/resizing.py`'s docstring and
+core's `docs/WINDOW_SIZING.md`, *BartleBot's answers*, say when a game follows its tile, the run
+floor included.
 
 The rules every stage keeps:
 

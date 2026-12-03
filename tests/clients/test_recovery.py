@@ -12,6 +12,7 @@ or any Wizard101 process.
 """
 
 import asyncio
+import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -99,6 +100,8 @@ class RecoveryHarness:
         self._handler = MagicMock(clients=[])
         self._client_resolutions: dict[str, tuple[int, int]] = {}
         self._machine = None
+        # What AppController sets: Resizing.holding_for_launch, here held by nobody.
+        self._launch_hold = contextlib.nullcontext
         self._get_recovery_state = lambda: None
         self._settings = MagicMock(accounts=[])
         # Simulate pyqtSignal without requiring a QApplication.
@@ -303,6 +306,29 @@ class TestRunRecoveryQueue:
         machine.force_state.assert_called_once_with("recovery_zone")
         machine.resume.assert_called_once()
         assert harness._recovery_in_progress is False
+
+    async def test_the_relaunch_runs_inside_the_launch_hold(self, harness: RecoveryHarness) -> None:
+        """No game resizes from a relaunch to its clients in game (Stage 6 of #301): an apply
+        writes the preferences.xml the launch reads."""
+        harness._machine = _make_machine()
+        harness._pending_recovery = {0: "user1"}
+        events: list[str] = []
+
+        @contextlib.asynccontextmanager
+        async def hold():
+            events.append("held")
+            yield
+            events.append("let go")
+
+        async def _reconnect(slots: dict) -> None:
+            events.append("relaunch")
+
+        harness._launch_hold = hold
+        harness._reconnect_clients = _reconnect
+
+        await harness._run_recovery_queue()
+
+        assert events == ["held", "relaunch", "let go"]
 
     async def test_multiple_clients_recovered_in_one_batch_single_resume(self, harness: RecoveryHarness) -> None:
         """Every pending slot goes out together: relaunching them in turn costs a full

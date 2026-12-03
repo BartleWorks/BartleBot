@@ -68,7 +68,7 @@ the cost, about 35 MB in AppData, is said once.
 
 ## The Resize running games row
 
-Game's own row (`accounts_tab.py`, Stage 3 of #301), under its own *While no bot runs* heading
+Game's own row (`accounts_tab.py`, Stages 3 and 6 of #301), under its own *Running games* heading
 from core's `_add_product_rows`: `resize_clients` in `settings.json`, **off by default**, since
 live client resize is new ground on every machine at once. A `settings.json` key rather than a
 shared preference: BartleBuddy has a row of the same name with its own meaning (it grows games,
@@ -78,8 +78,10 @@ and resizes during play).
   (`controller/resizing.py`). Off gives every game its launch size back and asks nothing more;
   on places the tiles by rung, and the games follow once the settle is over.
 - **The description says every rule a user meets**: never past the resolution it launched
-  at, a lone game keeps its own, and every game back at its own size for a run, an unhook and
-  a quit. Core's `docs/WINDOW_SIZING.md`, *BartleBot's answers*, has why.
+  at, never below the run floor while a bot runs (`resizing.RUN_FLOOR`, named in it by size),
+  a lone game keeps its own, and every game back at its own size for an unhook and a quit.
+  Core's `docs/WINDOW_SIZING.md`, *BartleBot's answers*, has why. A change to the floor
+  changes the description with it (`test_the_resize_row_names_the_run_floor`).
 
 ## The Updates row
 

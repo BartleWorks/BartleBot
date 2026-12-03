@@ -41,17 +41,17 @@ BartleBot doesn't launch a game that wouldn't fit. A profile that doesn't fit is
 
     **Resize running games** arrives in the next release.
 
-With two or more games open, BartleBot can change a running game's size to fit its tile, so you can give the bot canvas or a sidebar more room while you make a bot. Turn on **Resize running games** in Settings › Game. It's off at first.
+With two or more games open, BartleBot can change a running game's size to fit its tile, so you can give the bot canvas or a sidebar more room while you make or run a bot. Turn on **Resize running games** in Settings › Game. It's off at first.
 
 - Drag the edge between the game view and the canvas or a sidebar. When you stop, each game too large for its tile shrinks to the largest size that fits, in about a second, without restarting. Give the game view room again and each game grows back, never past the resolution it launched at.
 - A lone game always keeps its own size.
-- When you start a bot, every game goes back to the size it launched at, and the game view takes the room it needs to show them whole. Once the run ends, the games fit their tiles again.
-- While games are launching, nothing is resized until the launch is done.
+- While a bot runs, the games still fit their tiles, but none goes below 800x600, or 854x480 for a widescreen game. When you start a bot, a game smaller than that grows back to it, and the game view takes the room it needs to show every game whole. A game launched smaller than that keeps its own size.
+- While games are launching, nothing is resized until the launch is done. That includes a game BartleBot relaunches during a run after it closed.
 - A game goes back to its own size when you unhook it, when you drag it out of its tile, when you turn the setting off, and when you quit.
 
-!!! info "Why a run puts every game back"
+!!! info "Why a run keeps games at 800x600 or larger"
 
-    Every bot has been made and tested with games at the sizes players launch them at. A game shrunk to a size no bot has run at could put a button somewhere a step doesn't expect it, so each run starts with every game at its own size.
+    Every bot has been made and tested with games at 800x600 and larger. A game shrunk below that could put a button somewhere a step doesn't expect it, so during a run no game goes smaller. A game changes size only between the bot's clicks, never in the middle of one.
 
 ## Choose whether players share a realm
 

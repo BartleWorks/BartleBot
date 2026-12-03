@@ -61,7 +61,8 @@ class ControllerHarness:
             arbiter=Arbiter(),
             on_run_starting=lambda: None,
             on_run_ended=lambda: None,
-            give_back_sizes=AsyncMock(),
+            fit_sizes=AsyncMock(),
+            stop_resizes=lambda: None,
         )
         self._documents.template_context_changed.connect(self._templates.refresh_template_context)
         canvas.config_changed.connect(self._documents.on_config_changed)

@@ -9,8 +9,10 @@ lost client on ``clients_removed``; :meth:`ClientManager._recover_removed` answe
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 
 from bartleby.runtime.clients.client_manager import ClientManager as CoreClientManager
@@ -31,6 +33,11 @@ from bartlebot.clients import recovery_readiness, relog
 from bartlebot.settings_manager import SettingsManager
 
 logger = logging.getLogger(__name__)
+
+
+def _no_hold() -> AbstractAsyncContextManager:
+    """No launch hold: a client manager whose controller set none."""
+    return contextlib.nullcontext()
 
 
 @dataclass(frozen=True)
@@ -110,6 +117,9 @@ class ClientManager(CoreClientManager):
         self._relog_watch_task: asyncio.Task | None = None
         self._relog_in_progress: bool = False
         self._machine = None
+        # Held around crash recovery's relaunch, as a launch the user starts holds resizing
+        # (Stage 6 of #301): AppController sets it to Resizing.holding_for_launch.
+        self._launch_hold: Callable[[], AbstractAsyncContextManager] = _no_hold
 
         # Connected first, so the machine has the new list before anything else hears it,
         # as when the loop handed it over itself.
@@ -117,6 +127,10 @@ class ClientManager(CoreClientManager):
         # The drop tables are kept per player, so they follow the players' order.
         self.clients_reordered.connect(self._drops_widget.reorder_clients)
         self.clients_removed.connect(self._recover_removed)
+
+    def set_launch_hold(self, hold: Callable[[], AbstractAsyncContextManager]) -> None:
+        """Hold *hold()* around each relaunch crash recovery makes, from its launch to its clients in game."""
+        self._launch_hold = hold
 
     def set_machine(self, machine) -> None:
         """Called by AppController when a bot starts (machine != None) or stops (machine == None)."""
@@ -306,7 +320,10 @@ class ClientManager(CoreClientManager):
                 while self._pending_recovery:
                     batch = dict(self._pending_recovery)
                     try:
-                        await self._reconnect_clients(batch)
+                        # No game resizes from the launch to its clients in game: an apply
+                        # writes the preferences.xml the launch reads (controller/resizing.py).
+                        async with self._launch_hold():
+                            await self._reconnect_clients(batch)
                     except Exception:
                         logger.exception(
                             "Unhandled error recovering slot(s) %s — stopping bot",

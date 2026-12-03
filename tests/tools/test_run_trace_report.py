@@ -218,3 +218,35 @@ def test_leases_count_inputs_by_their_holder_and_list_the_unleased_by_who_sent_t
 
 def test_a_trace_from_before_lease_holders_says_so(trace):
     assert "predates lease holders" in report.leases(trace)[0]
+
+
+def test_resizes_list_each_apply_and_any_input_sent_to_that_player_while_it_ran(tmp_path):
+    loaded = _input_trace(
+        tmp_path,
+        _span(1, "resize.apply", 10.0, 0.2, slot=1, size=[854, 480]),
+        _span(2, "resize.apply", 20.0, 0.1, slot=2, size=[800, 600]),
+        {"kind": "click", "t": 10.1, "slot": 1, "window": "btnSell", "caller": "q", "owner": None},
+        {"kind": "click", "t": 10.1, "slot": 2, "window": "Card", "caller": "c", "owner": "COMBAT"},
+        {"kind": "click", "t": 10.5, "slot": 1, "window": "Card", "caller": "c", "owner": "COMBAT"},
+    )
+
+    lines = report.resizes(loaded)
+
+    assert lines[0] == "2 applies, 300 ms in all, the longest 200 ms"
+    assert "  +   10.00  P1  to 854x480  200 ms" in lines
+    assert lines[-2] == "1 inputs sent to a game while it resized:"
+    assert lines[-1] == "  +   10.10  P1  click btnSell  q  (no lease)"
+
+
+def test_resizes_with_every_input_outside_an_apply_say_so(tmp_path):
+    loaded = _input_trace(
+        tmp_path,
+        _span(1, "resize.apply", 10.0, 0.2, slot=1, size=[854, 480]),
+        {"kind": "click", "t": 10.3, "slot": 1, "window": "Card", "caller": "c", "owner": "COMBAT"},
+    )
+
+    assert report.resizes(loaded)[-1] == "No input was sent to a game while it resized."
+
+
+def test_a_run_with_no_resize_says_so(trace):
+    assert report.resizes(trace) == ["No resizes in this trace."]

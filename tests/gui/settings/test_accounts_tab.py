@@ -1,7 +1,8 @@
-"""Settings › Game as BartleBot draws it: the Resize running games row (Stage 3 of #301)."""
+"""Settings › Game as BartleBot draws it: the Resize running games row (Stages 3 and 6 of #301)."""
 
 from __future__ import annotations
 
+from bartlebot.controller.resizing import RUN_FLOOR
 from bartlebot.gui.settings.accounts_tab import AccountsTab
 from bartlebot.settings_manager import SettingsManager, default_for
 
@@ -19,9 +20,19 @@ def test_the_row_shows_the_setting_and_says_when_it_acts(qapp, parentless_shows)
 
     assert row.title == "Resize running games"
     assert row.control.isChecked()
-    assert "no bot runs" in row.summary.text()
+    assert row.summary.text() == "Fit each game to its tile."
     assert "never past the resolution it launched at" in row.details.text()
     assert parentless_shows == []
+
+
+def test_the_resize_row_names_the_run_floor(qapp):
+    """The floor a run keeps every game at or above, by the sizes RUN_FLOOR holds."""
+    tab = AccountsTab()
+    details = tab.resize_row.details.text()
+
+    assert "While a bot runs, no game goes below" in details
+    for width, height in RUN_FLOOR:
+        assert f"{width}x{height}" in details
 
 
 def test_ok_writes_it(qapp):

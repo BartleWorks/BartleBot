@@ -195,7 +195,7 @@ _DEFAULTS: dict[str, Any] = {
         "auto_select_character": True,
         "relog_interval_hours": 4.0,
         "disable_quick_friend_teleport": True,
-        # Live client resize while no bot runs (Stage 3 of #301): off until it has been tried
+        # Live client resize, during a run down to the run floor (Stages 3 and 6 of #301): off until it has been tried
         # on more machines than ours.
         "resize_clients": False,
         "default_friend_name": "",
@@ -730,7 +730,7 @@ class SettingsManager:
 
     @property
     def resize_clients(self) -> bool:
-        """Whether running games follow their tiles' size while no bot runs (``controller/resizing.py``)."""
+        """Whether running games follow their tiles' size, during a run down to the run floor (``controller/resizing.py``)."""
         return bool(self.get_general("resize_clients", default=False))
 
     @resize_clients.setter
