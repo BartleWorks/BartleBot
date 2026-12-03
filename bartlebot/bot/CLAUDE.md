@@ -33,7 +33,7 @@ none, and neither do waits for the game. The trace names each input's lease, and
 | the idle popup's Flee | `COMBAT` "casting" | `_flee_idle_popups` |
 | an ambient dialogue press | `HOTKEY` "dialogue", skipping a held client | core's `advance_dialogue(wait=False)`, from `_ambient_dialog_watcher` |
 | a relog, Quit to back in the world | `RECOVERY` "relog" | `nodes/utility/relog.py`'s `log_out_and_in`, for the node and crash recovery |
-| every other press of the run: a node's, the pre-run's group and port survey, a regroup | `HOTKEY` "press", one press at a time | `machine.press_hold`, installed by `run()` for its tasks and by the controller for the pre-run (core's `press_leases`) |
+| every other press of the run: a node's, the pre-run's group and port survey, a regroup | `HOTKEY` "press", one press at a time | `machine.press_hold`, installed by `run()` for its tasks, by the controller for the pre-run, and by `ClientManager` for crash recovery's queue, a task the client loop starts (core's `press_leases`) |
 | the pre-run's deck apply, its settle reads and clicks | `HOTKEY` "deck apply", the whole apply | `controller/decks.py` |
 | a game following its tile, never below the run floor | `DISPLAY`, one apply at a time | `controller/resizing.py`, core's `ClientResizer` (Stage 6) |
 
@@ -60,8 +60,10 @@ Outside a run, the editor's deck import and apply and the friend name field's re
 - **Crash recovery's relaunch posts its keys with none**: the client it drives through login
   and character select is not yet a client of the run, and the controller holds resizes for the
   batch (`ClientManager.set_launch_hold`, `Resizing.holding_for_launch`), since an apply writes
-  the `preferences.xml` the launch reads. A click it makes through core's helpers takes the run's
-  press lease like any other.
+  the `preferences.xml` the launch reads. The regroup after it presses under the run's press
+  lease like any other press, because `ClientManager` starts the recovery queue under the
+  machine's press hold: started from the client loop, it would inherit none, and an overnight
+  run's regroup went out unleased that way.
 
 ## Callback guards in BotMachine
 
