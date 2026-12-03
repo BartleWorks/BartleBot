@@ -708,6 +708,10 @@ class Run:
         """
         try:
             self._stop_resizes()
+        except Exception:
+            # Never in the unhook's way: the unhook is what the guard exists for.
+            logger.exception("Failed to stop the resizes after restricted-zone stop")
+        try:
             await self._client_manager.unhook_all()
         except Exception:
             logger.exception("Failed to unhook clients after restricted-zone stop")
