@@ -294,6 +294,38 @@ async def test_a_bystander_pulled_into_a_second_fight_gets_its_combat_run(fast, 
     assert set(combat.fights.fought()) == {fighter, bystander}
 
 
+async def test_a_stale_read_of_who_is_in_battle_starts_no_finished_combat_again(fast, combat, monkeypatch):
+    """The session's read of who is in battle can come before a combat ends and say so after it.
+
+    The game takes a client out of battle before its combat ends, so the client is read again
+    before its combat is started: a combat that ended is not started over for a fight that is.
+    """
+    fighter = _client()
+    ended, stale_reads = False, 1
+
+    async def in_battle():
+        nonlocal stale_reads
+        if not ended:
+            return True
+        if stale_reads:
+            stale_reads -= 1
+            return True
+        return False
+
+    async def fight_once(client, dsl, _watch, number=None):
+        nonlocal ended
+        combat.fights.started.append((client, dsl))
+        ended = True
+
+    fighter.in_battle.side_effect = in_battle
+    monkeypatch.setattr(core_fight, "_run_combat", fight_once)
+    machine = BotMachine(arbiter=Arbiter(), clients=[fighter], config=_config(), node_registry={})
+
+    await _session(machine, combat)
+
+    assert combat.fights.fought() == [fighter]
+
+
 async def test_a_fight_that_raises_on_one_client_still_collects_drops_and_resumes(fast, combat):
     fighter = _client()
     fighter.in_battle.return_value = True
