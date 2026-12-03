@@ -20,9 +20,10 @@ MEMORY LAYOUT
     ``tools/probe_item_cards.py``.  Re-run that after a game patch if deck
     reads start coming back empty.
 
-    DeckListControl entry vector   0x300 (begin) / 0x308 (end), stride 0x28
-        wizwalker's DeckListControl.spell_entries() read 0x280 until the
-        bartlebot-pin-20260915 pin, and returned nothing; it now reads 0x300.
+    DeckListControl entry vector   0x308 (begin) / 0x310 (end), stride 0x28
+        Read through wizwalker's DeckListControl.spell_entries(), so its offset
+        lives there alone: 0x280 until the bartlebot-pin-20260915 pin (when it
+        returned nothing), 0x300 until r815541 grew Window by 8 bytes.
     Entry +0x15 (uint8)            0x00 = card toggled ON, 0x01 = toggled OFF
         Only meaningful for ItemSpells.  Note entry +0x10
         (valid_graphical_spell) is 0 for every entry and carries no state.
@@ -34,8 +35,10 @@ PAGING
     Pages are turned by writing the list's first-visible index, never by
     clicking the page buttons.  Derived with ``tools/probe_deck_page_index.py``:
 
-    SpellListControl start index   0x388, page * 6   (DeckBuilder.set_page)
-    DeckListControl start index    0x320, page * 16  (ItemSpells)
+    SpellListControl start index   0x390, page * 6   (DeckBuilder.set_page)
+    DeckListControl start index    0x328, page * 16  (ItemSpells)
+
+    Both are wizwalker's ``write_start_index``; r815541 moved each +8.
 
     The game keeps a second page counter that only the buttons update.  It
     decides whether the buttons are enabled -- Prev does nothing on a written
@@ -87,7 +90,6 @@ from bartleby.runtime.timing import (
     DECK_SPELL_PAGE_SETTLE,
 )
 from wizwalker.extensions.scripting.utils import _maybe_get_named_window, _maybe_get_window_at_path
-from wizwalker.memory.memory_object import Primitive
 from wizwalker.memory.memory_objects.conditionals import school_to_str
 from wizwalker.memory.memory_objects.window import (
     DeckListControlSpellEntry,
@@ -138,7 +140,7 @@ async def _refuse_where_locked(client) -> None:
 
 
 # --- memory layout (see module docstring) ---------------------------------
-ENTRY_VECTOR_OFFSET = 0x300
+#: DeckListControlSpellEntry's size, as wizwalker's spell_entries() steps through them
 ENTRY_STRIDE = 0x28
 ACTIVE_FLAG_OFFSET = 0x15
 ACTIVE_FLAG_ON = 0x00
@@ -649,12 +651,18 @@ def page_count(total_slots: int) -> int:
 
 
 async def _entry_vector(control) -> tuple[int, int]:
-    """Return (begin_address, entry_count) for a DeckListControl's entries."""
-    begin = await control.read_value_from_offset(ENTRY_VECTOR_OFFSET, Primitive.uint64)
-    end = await control.read_value_from_offset(ENTRY_VECTOR_OFFSET + 8, Primitive.uint64)
-    if not begin or end <= begin:
+    """Return (begin_address, entry_count) for a DeckListControl's entries, or (0, 0).
+
+    wizwalker's spell_entries() reads the vector where the build keeps it, and refuses
+    bounds too far apart to be a deck's, as a list being torn down can leave them.
+    """
+    try:
+        entries = await control.spell_entries()
+    except ValueError:
         return 0, 0
-    return begin, (end - begin) // ENTRY_STRIDE
+    if not entries:
+        return 0, 0
+    return entries[0].base_address, len(entries)
 
 
 async def _control_for(client, deck_window, window_name: str):

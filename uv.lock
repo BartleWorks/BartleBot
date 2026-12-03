@@ -87,7 +87,7 @@ site = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bartleby-core", extras = ["runtime", "qt"], git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.19.3" },
+    { name = "bartleby-core", extras = ["runtime", "qt"], git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.19.4" },
     { name = "beautifulsoup4", specifier = ">=4.0" },
     { name = "cryptography", specifier = ">=44" },
     { name = "curl-cffi", specifier = ">=0.15" },
@@ -104,7 +104,7 @@ requires-dist = [
     { name = "velopack", specifier = "==1.2.161" },
     { name = "wakepy", specifier = ">=1.0" },
     { name = "wizsprinter", git = "https://github.com/BartleWorks/wizsprinter.git?rev=c5612030b899749417f85234a94d02cde0c253c0" },
-    { name = "wizwalker", git = "https://github.com/BartleWorks/wizwalker.git?rev=ed97af1a8d91cd74afcbccd81ae2afd10dc742f4" },
+    { name = "wizwalker", git = "https://github.com/BartleWorks/wizwalker.git?rev=19df4521a32927f29d3aa245310c35b627d983c8" },
 ]
 
 [package.metadata.requires-dev]
@@ -123,8 +123,8 @@ site = [{ name = "zensical", specifier = "==0.0.71" }]
 
 [[package]]
 name = "bartleby-core"
-version = "0.19.3"
-source = { git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.19.3#2b22b73944a03f950e1fd687d96dfbf72a727ebd" }
+version = "0.19.4"
+source = { git = "https://github.com/BartleWorks/bartleby-core.git?tag=v0.19.4#0a551015378fe56a0aa713baa1948907a41eeedd" }
 dependencies = [
     { name = "keyring" },
     { name = "pydantic" },
@@ -1847,7 +1847,7 @@ dependencies = [
 [[package]]
 name = "wizwalker"
 version = "1.8.2"
-source = { git = "https://github.com/BartleWorks/wizwalker.git?rev=ed97af1a8d91cd74afcbccd81ae2afd10dc742f4#ed97af1a8d91cd74afcbccd81ae2afd10dc742f4" }
+source = { git = "https://github.com/BartleWorks/wizwalker.git?rev=19df4521a32927f29d3aa245310c35b627d983c8#19df4521a32927f29d3aa245310c35b627d983c8" }
 dependencies = [
     { name = "aiofiles" },
     { name = "appdirs" },

@@ -31,6 +31,7 @@ from bartlebot.combat.deck_io import (
     _apply_item_toggles,
     _apply_slot,
     _click,
+    _entry_vector,
     _settle_deck,
     _share_shortfall,
     _spell_list_names,
@@ -3354,3 +3355,34 @@ async def test_the_deck_builder_presses_the_player_s_deck_key():
     game_keys.use_map(client, KeyMap([Binding("ToggleDeckConfig", PREFIX + "k")], source="memory"))
     await deck_builder(client)._press_spellbook_key()
     client.send_key.assert_awaited_once_with(Keycode.K, 0)
+
+
+# --- the entry vector ---------------------------------------------------------
+
+
+class _EntryList:
+    """A DeckListControl whose spell_entries() gives these entries, or raises this."""
+
+    def __init__(self, addresses=(), error: Exception | None = None):
+        self.addresses = addresses
+        self.error = error
+
+    async def spell_entries(self):
+        if self.error:
+            raise self.error
+        return [SimpleNamespace(base_address=address) for address in self.addresses]
+
+
+async def test_the_entry_vector_is_wizwalker_s_entries():
+    begin = 0x20000
+    control = _EntryList([begin + i * ENTRY_STRIDE for i in range(3)])
+
+    assert await _entry_vector(control) == (begin, 3)
+
+
+async def test_an_empty_list_has_no_entry_vector():
+    assert await _entry_vector(_EntryList()) == (0, 0)
+
+
+async def test_bounds_wizwalker_refuses_read_as_no_entries():
+    assert await _entry_vector(_EntryList(error=ValueError("Size was 12345678 and the max was 10000"))) == (0, 0)
