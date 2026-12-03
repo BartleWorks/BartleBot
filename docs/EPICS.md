@@ -682,31 +682,40 @@ the one core already gives BartleBuddy, so the game view can resize running game
 tiles, first while no bot runs and then during a run, without a resize ever landing in the
 middle of a card click or a quicksell page. https://claude.ai/artifact/MuhGHJT2NzhyVerXmkHife
 
-**In progress. The page is kept current while the stages land.** Every stage is in milestone
-0.4.0, the user's choice of 2026-12-02.
+**Complete: all seven stages landed by 2026-12-02, and 5.1 at the close-out on 2026-12-03.**
+Every stage was in milestone 0.4.0, the user's choice of 2026-12-02.
 
-| stage | issue | what | status |
-|---|---|---|---|
-| 1 | #244 | measure the run's polling load on the GUI thread, and consolidate it only if the numbers say so | landed: under the threshold |
-| 2 | #360 | one arbiter for the app, and the authoring tools leasing every input on it | landed |
-| 3 | #308 | resize running games while no bot runs, behind a setting that ships off | landed |
-| 3.5 | #366 | keep the walk planner's worker threads from stalling the event loop (added by Stage 1's numbers) | landed: route search compiled (core 0.19.0) |
-| 4 | #361 | combat, the watchers that press and recovery under leases; the holder in the run trace | landed: not yet run in game (core 0.19.1) |
-| 5 | #362 | every node's clicks under a lease, through `machine.hold` (after `click-retries`) | landed: a lease per press, not yet run in game (core 0.19.2) |
-| 6 | #363 | resize during a run, down to the run floor (after core #44) | landed: floor 800x600 and 854x480, not yet run in game (core 0.19.3) |
+| stage | issue | what |
+|---|---|---|
+| 1 | #244 | measure the run's polling load on the GUI thread: under the threshold, so no consolidation |
+| 2 | #360 | one arbiter for the app, and the authoring tools leasing every input on it |
+| 3 | #308 | resize running games while no bot runs, behind a setting that ships off |
+| 3.5 | #366 | keep the walk planner's worker threads from stalling the event loop: route search compiled (core 0.19.0) |
+| 4 | #361 | combat, the watchers that press and recovery under leases; the holder in the run trace (core 0.19.1) |
+| 5 | #362 | every press of a run under a lease, one press at a time (core 0.19.2) |
+| 5.1 | none | the friends list's clicks and crash recovery's regroup under a lease, found in the traces at close-out (core 0.19.6) |
+| 6 | #363 | resize during a run, down to the run floor of 800x600 and 854x480 (core 0.19.3) |
 
-No feature doc yet. `bartlebot/bot/CLAUDE.md`, *The arbiter is handed in* and *Which owner
-each part of a run takes*, `bartlebot/nodes/CLAUDE.md`, *Pressing under a lease*, and the docstrings of `clients/authoring_tools.py` and
-`clients/gone_clients.py` say how the one arbiter is made, shared and kept; core's
-`bartleby/runtime/CLAUDE.md`, *Every input goes through an arbiter lease*, is the rule, and its
-`press_leases.py` how a run's presses take one each. `tests/press_guard.py` fails a node test that
-sends under none.
-`tools/run_trace_report.py`'s *Leases* lists what a traced run still sent with none, and its
-*Resizes* any input sent to a game while it resized. `controller/resizing.py`'s docstring and
-core's `docs/WINDOW_SIZING.md`, *BartleBot's answers*, say when a game follows its tile, the run
-floor included.
+There is no feature doc. `bartlebot/bot/CLAUDE.md`, *The arbiter is handed in* and *Which owner
+each part of a run takes*, `bartlebot/nodes/CLAUDE.md`, *Pressing under a lease*, and the
+docstrings of `clients/authoring_tools.py` and `clients/gone_clients.py` say how the one arbiter
+is made, shared and kept; core's `bartleby/runtime/CLAUDE.md`, *Every input goes through an
+arbiter lease*, is the rule, and its `press_leases.py` how a run's presses take one each,
+`leasing_clicks` included for WizWalker's helpers. `tests/press_guard.py` fails a node test that
+sends under none. `tools/run_trace_report.py`'s *Leases* lists what a traced run still sent with
+none, and its *Resizes* any input sent to a game while it resized. `controller/resizing.py`'s
+docstring and core's `docs/WINDOW_SIZING.md`, *BartleBot's answers*, say when a game follows its
+tile, the run floor included.
 
-The rules every stage keeps:
+Checked in game at close-out: an overnight four-client run (82 fights, 25 relogs) and a
+four-client run on 2026-12-03 for the leases, and four games resized mid-run to the floor and
+back for Stage 6. Only crash recovery's relaunch, by Stage 4's decision, still posts keys with
+no lease. Stage 6's two-client run, a resize during a fight and core #44's probe are #370. Later,
+each needing a plan of its own: the run on its own thread (left by decision: Stage 1's numbers
+didn't call for it), two apps on one client (core #7), and resizing across 4:3 and 16:9 (core
+#42). The stages' leftovers are #368 and #369 (flakes), core #35 and BartleBuddy #4.
+
+The rules every stage kept:
 
 - **A lease covers a step, never a whole node**, and never a wait for the game: a node's own walk
   would claim its client again, and the dialogue watcher a node waits on would be shut out.
