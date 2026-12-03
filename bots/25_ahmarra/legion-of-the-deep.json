@@ -66,8 +66,8 @@
       "params": {
         "zone": "Ahmarra/AH_Z10_DarkWaterTrench",
         "xyz": {
-          "x": -10171.53,
-          "y": -5674.44,
+          "x": -10007.04,
+          "y": -6171.58,
           "z": 1594.38
         }
       }
@@ -81,7 +81,7 @@
         "y": 0.0
       },
       "params": {
-        "if_health_below": 0.8,
+        "if_health_below": 0.5,
         "if_mana_below": 0.15,
         "mark_zone": "Ahmarra/AH_Z10_DarkWaterTrench"
       }
@@ -490,6 +490,8 @@
     "version": 2
   },
   "history": [
+    "dce108840e81fcb36314000a4bf8e9fcdfb7c7a67494ffe15433dfef670b69a3",
+    "fae9152678701ed4245d84612f7801429ae26b860df1a9015b5944c2f9f765f3",
     "06d2fd1fa56c1876f5892af5c618473856ce5a6b91c34233af37659e6a6f6fd8",
     "4996d351c28778517df6096052b8e99e8ca80acceb3677e470054e19864c7274",
     "006d4b59730e3ad81baf92c7ec26e91e1b464f22320a53764452f676d2d4047c",
