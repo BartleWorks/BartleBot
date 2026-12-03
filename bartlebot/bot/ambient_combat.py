@@ -466,6 +466,8 @@ class AmbientSession:
             for client in in_battle:
                 if run.fighting(client):
                     continue
+                if not await self._still_in_battle(client):
+                    continue  # its combat ended after the read above: the game said so first
                 if client in holds and not await self._released(client, holds[client], joins):
                     continue
                 if client in holds and rounds is not None and client not in seeded:
@@ -485,6 +487,18 @@ class AmbientSession:
             if not in_battle and not run.busy and all(task.done() for task in joins.values()):
                 return
             await asyncio.sleep(POLL_INTERVAL)
+
+    @staticmethod
+    async def _still_in_battle(client) -> bool:
+        """*client* read again, before its combat is started.
+
+        The poll's read of everyone can come just before a combat ends: the game takes the client
+        out of battle first, so a read after the combat's end says whether it is in a fight still.
+        """
+        try:
+            return await client.in_battle() is True
+        except Exception:  # noqa: BLE001 - unread is out of battle for this poll, as in the gather
+            return False
 
     def _stranded(self, in_battle: list, joins: dict) -> list:
         """Every rejoining player out of the fight with no way left in: never a helper, or its join gave up."""
