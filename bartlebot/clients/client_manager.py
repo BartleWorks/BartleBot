@@ -20,6 +20,7 @@ from bartleby.runtime.clients.client_manager import Removal
 from bartleby.runtime.clients.credentials import CredentialStore, account_label
 from bartleby.runtime.clients.process_resources import gdi_object_count
 from bartleby.runtime.clients.window_kill import force_close_client
+from bartleby.runtime.press_leases import leasing_presses
 from bartleby.runtime.timing import (
     CLIENT_DETECT_INTERVAL,
     RECOVERY_BATCH_SETTLE,
@@ -268,7 +269,12 @@ class ClientManager(CoreClientManager):
                 machine.pause(PauseHold.RECOVERY)
             if not self._recovery_in_progress:
                 self._recovery_in_progress = True
-                self._recovery_task = asyncio.create_task(self._run_recovery_queue())
+                # Started from the client loop, outside the run's task, so the run's press
+                # hold is installed for it here: the regroup after a relaunch presses and
+                # clicks through core's helpers, and each press takes a lease.
+                hold = leasing_presses(machine.press_hold) if bot_running else contextlib.nullcontext()
+                with hold:
+                    self._recovery_task = asyncio.create_task(self._run_recovery_queue())
 
     def _log_unrecoverable_removal(self, hwnd: int, title: str | None, bot_running: bool) -> None:
         """Say out loud that a disconnected client has no account, and so cannot be recovered.

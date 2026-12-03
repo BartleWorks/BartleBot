@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from bartleby.runtime.clients.client_manager import Removal
 from bartleby.runtime.launcher import auto_select
+from bartleby.runtime.press_leases import press_hold
 
 from bartlebot.clients.client_manager import ClientManager
 from bartlebot.settings_manager import SettingsManager
@@ -98,3 +99,22 @@ async def test_a_lost_client_mid_run_is_queued_for_recovery_through_core_s_repor
     manager._machine.pause.assert_called_once()
     await manager._recovery_task
     manager._run_recovery_queue.assert_awaited_once()
+
+
+async def test_the_recovery_queue_runs_under_the_run_s_press_hold():
+    """Started from the client loop, it would otherwise press with no lease: the regroup after a
+    relaunch went out under none in an overnight run (epic #301)."""
+    manager = _manager()
+    manager._machine = MagicMock(is_stopped=False)
+    holds = []
+
+    async def recovery_queue():
+        holds.append(press_hold())
+
+    manager._run_recovery_queue = recovery_queue
+
+    manager.clients_removed.emit([Removal(hwnd=10, username="user1", slot=0, title=None)])
+    await manager._recovery_task
+
+    assert holds == [manager._machine.press_hold]
+    assert press_hold() is None, "the hold leaked out of the task into the client loop"

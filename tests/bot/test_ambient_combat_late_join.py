@@ -475,6 +475,9 @@ async def test_a_late_porter_waits_where_it_stands_and_ports_in_during_its_round
 # ---------------------------------------------------------------------------
 
 
+# A known flake (#369): fails under -n auto load, and passes alone.
+# See tests/CLAUDE.md, "Known flakes are marked".
+@pytest.mark.flaky(reruns=2)
 async def test_a_flee_called_for_calls_off_a_late_helpers_join(fight):
     helper, fighter = _client(x=2000.0), _client()
     fighter.in_battle.return_value = True

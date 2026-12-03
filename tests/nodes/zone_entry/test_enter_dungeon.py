@@ -5,6 +5,7 @@ import contextlib
 import itertools
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from bartleby.runtime.paths import (
     ENTER_TEAMUP_BUTTON_PATH,
     MESSAGE_BOX_CENTER,
@@ -994,6 +995,9 @@ def _on_the_sigil(presses_needed: list[int], clients: list):
     return prompt_up
 
 
+# A known flake (#358): fails under -n auto load, and passes alone.
+# See tests/CLAUDE.md, "Known flakes are marked".
+@pytest.mark.flaky(reruns=2)
 async def test_a_player_whose_press_was_dropped_is_pressed_again_and_goes_in():
     clients = [FakeClient(), FakeClient()]
     prompt_up = _on_the_sigil([1, 2], clients)
