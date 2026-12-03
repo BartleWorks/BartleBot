@@ -165,14 +165,16 @@ class AppController(QObject):
         )
         self._window.set_auto_select_driver(self._client_manager.drive_client_in)
 
-        # Running games that follow their tiles while no bot runs (Stage 3 of #301), by DISPLAY
-        # leases on the same arbiter. A client that goes is forgotten by its resizer first.
+        # Running games that follow their tiles, during a run down to the run floor (Stages 3 and 6
+        # of #301), by DISPLAY leases on the same arbiter. A client that goes is forgotten by its
+        # resizer first, and crash recovery's relaunch holds resizing as a launch does.
         self._resizing = Resizing(
             self._window.game_view,
             self._arbiter,
             clients=lambda: self._client_manager.clients,
             enabled=lambda: SettingsManager.instance().resize_clients,
         )
+        self._client_manager.set_launch_hold(self._resizing.holding_for_launch)
         self._gone_clients = GoneClients(
             self._arbiter, run_active=lambda: self._run.is_running, forget_first=self._resizing.forget
         )
@@ -211,7 +213,8 @@ class AppController(QObject):
             arbiter=self._arbiter,
             on_run_starting=self._on_run_starting,
             on_run_ended=self._on_run_ended,
-            give_back_sizes=self._resizing.give_back_all,
+            fit_sizes=self._resizing.fit_for_run,
+            stop_resizes=self._resizing.stop_now,
         )
         self._wire()
         self._window.show()

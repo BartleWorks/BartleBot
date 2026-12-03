@@ -45,7 +45,8 @@ class _Controller(QObject):
             arbiter=Arbiter(),
             on_run_starting=lambda: None,
             on_run_ended=lambda: None,
-            give_back_sizes=AsyncMock(),
+            fit_sizes=AsyncMock(),
+            stop_resizes=lambda: None,
         )
 
 

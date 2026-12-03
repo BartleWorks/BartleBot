@@ -340,23 +340,26 @@ Every test's `%APPDATA%` is a first run, so `tests/conftest.py` makes
 `FirstRunDialog.exec` fail the test that calls it. Drive the dialog by its buttons, as
 its tests do.
 
-## Games follow their tiles only while no bot runs
+## Games follow their tiles, during a run down to the run floor
 
-With Settings › Game's *Resize running games* on (Stage 3 of #301), the game view places its
-tiles by rung, and a game whose tile is too small for it is resized down, and back up as room
-comes, never past its launch size. `controller/resizing.py` is the crossing between core's
+With Settings › Game's *Resize running games* on (Stages 3 and 6 of #301), the game view places
+its tiles by rung, and a game whose tile is too small for it is resized down, and back up as room
+comes, never past its launch size. During a run, never below the run floor either
+(`resizing.RUN_FLOOR`, 800x600 and 854x480). `controller/resizing.py` is the crossing between core's
 `GameView` and `ClientResizer`; core's `docs/WINDOW_SIZING.md`, *BartleBot's answers*, has the
 rules. What the GUI has to keep:
 
-- **Only `Resizing` calls `GameView.set_layout`.** A run or a launch batch holds resizing by
-  placing the tiles as with the row off, and a second caller would undo the hold, or put the
-  floor back while a run needs whole games.
+- **Only `Resizing` calls `GameView.set_layout`.** A launch batch, a user's or crash recovery's
+  relaunch, holds resizing by placing the tiles as with the row off, and a run places them with
+  the run floor. A second caller would undo either, letting a game below the floor during a run.
 - **Anything that clicks in a game outside a run holds its client** as `Owner.HOTKEY` for its
   click sequence: deck import and apply (`Decks(hold=)`), the friends-list read
   (`AuthoringTools.hold`), every authoring tool. One that doesn't can have a resize apply under
-  its clicks. Inside a run nothing resizes until Stage 6 of #301.
+  its clicks. Inside a run, every press takes its own lease (Stage 5), and a resize applies
+  between presses, never during one.
 - **A path that unhooks gives sizes back first**, as `_unhook_client`, `_unhook_all` and
-  `_release_clients` do, and the restricted-zone stop, which runs only during a run, never does.
+  `_release_clients` do. The restricted-zone stop never does: it ends the waiting resizes as
+  it starts the unhook, waits for none of them, and leaves every game at the size it has.
 
 ## Source: Official, Official (modified), Custom
 

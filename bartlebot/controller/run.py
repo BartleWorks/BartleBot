@@ -74,7 +74,8 @@ class Run:
         arbiter: Arbiter,
         on_run_starting: Callable[[], None],
         on_run_ended: Callable[[], None],
-        give_back_sizes: Callable[[], Awaitable[None]],
+        fit_sizes: Callable[[], Awaitable[None]],
+        stop_resizes: Callable[[], object],
     ) -> None:
         self._window = window
         self._client_manager = client_manager
@@ -90,9 +91,11 @@ class Run:
         # The controller's own part at either end: the hotkeys off for the run, and back by focus after.
         self._on_run_starting = on_run_starting
         self._on_run_ended = on_run_ended
-        # Every game back at its launch size before anything presses (Stage 3 of #301): the
-        # bot library has only ever run at the sizes users launch at. ``controller/resizing.py``.
-        self._give_back_sizes = give_back_sizes
+        # Every game at its run target before anything presses, never below the run floor
+        # (Stages 3 and 6 of #301): ``controller/resizing.py``'s ``fit_for_run``.
+        self._fit_sizes = fit_sizes
+        # A restricted zone's stop ends the resizes waiting, without delaying its unhook.
+        self._stop_resizes = stop_resizes
         self._current_machine: BotMachine | None = None
 
         # Long-lived asyncio task — held here to prevent GC (event loop keeps weak refs only).
@@ -497,11 +500,11 @@ class Run:
         either — this runs inside the _start_bot asyncio task, where a modal .exec()
         deadlocks the qasync loop under Python 3.13 (see CLAUDE.md).
 
-        Every game shrunk to its tile while editing is given its launch size back first, so
-        every step after it presses on a game at the size it launched at.
+        Every game is brought to its run target first, never below the run floor, so every
+        step after it presses on a game at a size the bot library has been run at.
         """
         with run_trace.span("pre_run.sizes"):
-            await self._give_back_sizes()
+            await self._fit_sizes()
         with run_trace.span("pre_run.freecam"):
             await self._exit_pre_run_freecam()
         with run_trace.span("pre_run.decks"):
@@ -698,8 +701,13 @@ class Run:
         The dialog is deferred past this task for the Python 3.13 re-entrancy trap in
         CLAUDE.md, and is scheduled in a finally: an unhook that throws still has to
         produce the explanation, or the bot simply stops with no reason given.
+
+        The resizes waiting end as the unhook starts, and nothing waits for them: no game is
+        given back its size, since nothing may be written to a client in a PvP zone, and an
+        apply already under way ends on its own (Stage 6 of #301).
         """
         try:
+            self._stop_resizes()
             await self._client_manager.unhook_all()
         except Exception:
             logger.exception("Failed to unhook clients after restricted-zone stop")

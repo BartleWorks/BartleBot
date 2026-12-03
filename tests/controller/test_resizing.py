@@ -1,4 +1,4 @@
-"""Running games that follow their tiles while no bot runs (Stage 3 of #301): ``controller/resizing.py``.
+"""Running games that follow their tiles, during a run down to the run floor (Stages 3 and 6 of #301): ``controller/resizing.py``.
 
 Two kinds of test. Most drive ``Resizing`` against a stand-in view and a stand-in resizer, which
 record what they are told. The rest put it on a real ``GameView``, with stand-in game windows
@@ -14,10 +14,13 @@ from concurrent.futures import Future
 import pytest
 from bartleby.qt.game_embed import client_tile
 from bartleby.qt.game_embed.game_view import GameView
-from bartleby.runtime.arbiter import Arbiter
+from bartleby.runtime.arbiter import Arbiter, Owner
+from bartleby.runtime.clients import client_resizer
 from bartleby.runtime.clients.tile_slots import TileSlot
 from bartleby.runtime.game.game_sizing import required_game_area
 from bartleby.runtime.game.tile_layouts import ALL_EQUAL
+from bartleby.runtime.launcher import launch_profile
+from bartleby.runtime.testing.sim_client import SimClient
 from bartleby.shared import game_dpi
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -36,11 +39,17 @@ class _View(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.layouts: list[tuple] = []
+        self.floors: list[tuple] = []
         self.resizable: frozenset[int] = frozenset()
         self.resized: list[tuple[int, tuple[int, int]]] = []
+        self.targets: dict[int, tuple[int, int]] = {}
 
-    def set_layout(self, layout, played=(), *, by_rung=False, grow=True, **_kwargs) -> None:
+    def set_layout(self, layout, played=(), *, by_rung=False, grow=True, floor=(), **_kwargs) -> None:
         self.layouts.append((layout, by_rung, grow))
+        self.floors.append(tuple(floor))
+
+    def game_targets(self) -> dict[int, tuple[int, int]]:
+        return dict(self.targets)
 
     def set_resizable(self, hwnds) -> None:
         self.resizable = frozenset(hwnds)
@@ -61,6 +70,7 @@ class _Resizer:
         self.asked: list[tuple[int, tuple[int, int]]] = []
         self.prepared: list[list[int]] = []
         self.given_back: list[int] = []
+        self.now: list[tuple[int, tuple[int, int]]] = []
         self.forgotten: list[int] = []
         self.stops = 0
         self.applies = False
@@ -75,6 +85,9 @@ class _Resizer:
 
     async def give_back(self, client) -> None:
         self.given_back.append(client.window_handle)
+
+    async def resize_now(self, client, size) -> None:
+        self.now.append((client.window_handle, size))
 
     async def stop_all(self) -> None:
         self.stops += 1
@@ -159,19 +172,81 @@ def test_only_the_hooked_clients_may_be_asked_for_a_size(qapp, setting):
     assert view.resizable == {a.window_handle, b.window_handle}
 
 
-def test_a_run_holds_resizing_and_its_end_places_the_tiles_by_rung_again(qapp, setting):
+def test_a_run_places_the_tiles_by_rung_with_the_run_floor_and_asks_for_what_its_tiles_want(qapp, setting):
     view, client = _View(), FakeClient()
     sizing = _resizing(view, [client], setting)
 
     sizing.run_starting()
-    view.game_size_wanted.emit(client.window_handle, (534, 300))
+    view.game_size_wanted.emit(client.window_handle, (854, 480))
 
-    assert view.placed == (None, False, True)
-    assert sizing.resizer.asked == []
+    assert view.placed == (ALL_EQUAL, True, False)
+    assert view.floors[-1] == resizing.RUN_FLOOR == ((800, 600), (854, 480))
+    assert sizing.resizer.asked == [(client.window_handle, (854, 480))]
 
     sizing.run_ended()
 
     assert view.placed == (ALL_EQUAL, True, False)
+    assert view.floors[-1] == ()
+
+
+async def test_a_run_starts_with_each_game_brought_straight_to_its_run_target(qapp, setting):
+    view, a, b = _View(), FakeClient(), FakeClient()
+    sizing = _resizing(view, [a, b], setting)
+    sizing.run_starting()
+    view.targets = {a.window_handle: (854, 480)}
+
+    await sizing.fit_for_run()
+
+    assert sizing.resizer.now == [(a.window_handle, (854, 480))]
+    assert sizing.resizer.given_back == [b.window_handle], "a game with no target keeps its launch size"
+
+
+async def test_with_resizing_off_a_run_starts_with_every_game_given_back(qapp, setting):
+    setting["on"] = False
+    view, a = _View(), FakeClient()
+    sizing = _resizing(view, [a], setting)
+    sizing.run_starting()
+    view.targets = {a.window_handle: (854, 480)}
+
+    await sizing.fit_for_run()
+
+    assert sizing.resizer.now == []
+    assert sizing.resizer.given_back == [a.window_handle]
+
+
+async def test_a_relaunch_holds_resizing_from_its_settle_to_its_end(qapp, setting):
+    view, client = _View(), FakeClient()
+    sizing = _resizing(view, [client], setting)
+    sizing.run_starting()
+
+    async with sizing.holding_for_launch():
+        assert sizing.resizer.stops == 1, "an apply under way ends before the launch reads the settings"
+        view.game_size_wanted.emit(client.window_handle, (854, 480))
+        assert sizing.held and view.placed == (None, False, True)
+
+    assert not sizing.held and view.placed == (ALL_EQUAL, True, False)
+    assert view.floors[-1] == resizing.RUN_FLOOR
+    assert sizing.resizer.asked == []
+
+
+async def test_a_relaunch_that_fails_still_lets_resizing_go(qapp, setting):
+    sizing = _resizing(_View(), [], setting)
+
+    with pytest.raises(RuntimeError):
+        async with sizing.holding_for_launch():
+            raise RuntimeError("the launch failed")
+
+    assert not sizing.held
+
+
+async def test_stopping_now_ends_the_waiting_resizes_at_the_next_wait(qapp, setting):
+    sizing = _resizing(_View(), [], setting)
+
+    stopping = sizing.stop_now()
+    assert sizing.resizer.stops == 0, "nothing runs before the caller's next wait"
+    await stopping
+
+    assert sizing.resizer.stops == 1
 
 
 def test_resizing_is_held_until_the_last_launch_batch_ends(qapp, setting):
@@ -191,7 +266,7 @@ def test_resizing_is_held_until_the_last_launch_batch_ends(qapp, setting):
     assert not sizing.held and view.placed == (ALL_EQUAL, True, False)
 
 
-def test_a_run_ending_during_a_launch_still_holds_resizing(qapp, setting):
+def test_a_launch_during_a_run_holds_resizing(qapp, setting):
     view = _View()
     sizing = _resizing(view, [], setting)
 
@@ -393,7 +468,15 @@ def test_while_on_the_view_s_floor_is_the_grid_at_the_smallest_rung(games):
     assert (view.minimumWidth(), view.minimumHeight()) == required_game_area((534, 300), 2)
 
 
-def test_a_run_puts_the_floor_back_at_the_launch_grid_so_every_game_shows_whole(games):
+def test_a_run_puts_the_floor_at_the_run_floor_s_grid_so_every_game_shows_whole(games):
+    view, sizing, _clients = games([(1280, 720), (1280, 720)])
+
+    sizing.run_starting()
+
+    assert (view.minimumWidth(), view.minimumHeight()) == required_game_area((854, 480), 2)
+
+
+def test_a_run_of_games_launched_below_the_floor_keeps_the_launch_grid(games):
     view, sizing, _clients = games([(746, 420), (746, 420)])
 
     sizing.run_starting()
@@ -412,16 +495,71 @@ def test_off_the_floor_and_the_asks_are_today_s(games, setting):
     assert _sizes(view, clients) == [(746, 420), (746, 420)]
 
 
-def test_a_drag_during_a_run_is_asked_for_once_the_run_ends(games):
-    view, sizing, clients = games([(746, 420), (746, 420)])
+def test_a_drag_during_a_run_shrinks_each_game_to_its_tile_and_never_below_the_floor(games):
+    view, sizing, clients = games([(1280, 720), (1280, 720)])
     sizing.run_starting()
 
+    _drag_to(view, required_game_area((960, 540), 2))
+    assert _sizes(view, clients) == [(960, 540), (960, 540)]
+
     _drag_to(view, required_game_area((534, 300), 2))
+    assert _sizes(view, clients) == [(854, 480), (854, 480)]
+    assert min(size for _hwnd, size in sizing.resizer.asked) == (854, 480)
+
+
+def test_a_game_launched_at_the_floor_is_never_resized_during_a_run(games):
+    view, sizing, clients = games([(800, 600), (800, 600)])
+    sizing.run_starting()
+
+    _drag_to(view, required_game_area((480, 360), 2))
+
     assert sizing.resizer.asked == []
+    assert _sizes(view, clients) == [(800, 600), (800, 600)]
+
+
+def test_once_the_run_ends_a_game_may_go_below_the_floor_again(games):
+    view, sizing, clients = games([(1280, 720), (1280, 720)])
+    sizing.run_starting()
+    _drag_to(view, required_game_area((534, 300), 2))
 
     sizing.run_ended()
-    view.resize(*required_game_area((534, 300), 2))
-    view._recompute_geometry()
-    view._ask_for_targets()
+    _drag_to(view, required_game_area((534, 300), 2))
 
     assert _sizes(view, clients) == [(534, 300), (534, 300)]
+
+
+# -- with core's resizer, on SimClient ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("owner", [Owner.HOTKEY, Owner.COMBAT, Owner.RECOVERY])
+async def test_during_a_run_no_resize_applies_while_a_client_is_held_above_it(qapp, monkeypatch, owner):
+    """Done when of Stage 6: a press, a fight's round and a relog each go first, and the resize after."""
+    monkeypatch.setattr(launch_profile, "capture_game_settings", lambda: 2)
+    monkeypatch.setattr(client_resizer, "RESIZE_APPLY_POLL", 0.002)
+    view, arbiter = _View(), Arbiter()
+    held, other = SimClient(game_size=(1280, 720)), SimClient(game_size=(1280, 720))
+    sizing = Resizing(view, arbiter, lambda: [held, other], enabled=lambda: True)
+    sizing.run_starting()
+    let_go, taken = asyncio.Event(), asyncio.Event()
+
+    async def hold():
+        async with arbiter.acquire(held, owner):
+            taken.set()
+            await let_go.wait()
+
+    holder = asyncio.create_task(hold())
+    await taken.wait()
+    view.game_size_wanted.emit(held.window_handle, (854, 480))
+    for _ in range(50):
+        await asyncio.sleep(0.002)
+    assert held.game_size == (1280, 720)
+    assert not [i for i in held.inputs if i.kind in ("ui_size", "resolution", "pending")]
+
+    let_go.set()
+    await holder
+    for _ in range(500):
+        if held.game_size == (854, 480):
+            break
+        await asyncio.sleep(0.002)
+    assert held.game_size == (854, 480)
+    assert view.resized[-1] == (held.window_handle, (854, 480))

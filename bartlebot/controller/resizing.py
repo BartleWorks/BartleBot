@@ -1,4 +1,4 @@
-"""Running games that follow their tiles' size while no bot runs (Stage 3 of #301).
+"""Running games that follow their tiles' size, during a run down to the run floor (Stages 3 and 6 of #301).
 
 Core's :class:`~bartleby.runtime.clients.client_resizer.ClientResizer` changes a running
 client's size under an ``Owner.DISPLAY`` lease on the app's one arbiter, and core's
@@ -14,14 +14,25 @@ nothing is asked again.
 size that its tile holds, and grows back as room comes, never past it. A lone client keeps its
 launch size whatever its tile, by core's rule.
 
-**Never while a bot runs or a launch batch does.** Either one *holds* resizing: the tiles are
-placed as they are with resizing off, so the view's floor is the launch-size grid again and
-every game shows whole, and nothing is asked. A run starts with every game given back its
-launch size (:meth:`Resizing.give_back_all`, before the pre-run setup), since the bot library
-has only ever run at the sizes users launched at. A launch first lets any apply under way end
+**During a run, never below the run floor** (``RUN_FLOOR``, 800x600 and 854x480): the tiles
+are placed by rung with that floor (``GameView.set_layout(..., floor=)``), so no target is
+below it, the view's own floor is the grid at it and every game shows whole, and a game
+launched below it keeps its launch size. A run starts with every game brought straight to its
+run target (:meth:`Resizing.fit_for_run`, before the pre-run setup), since the bot library has
+only been tried from the floor up. A resize during a run takes its ``Owner.DISPLAY`` lease like
+any other, so a press, a fight's round or a relog goes first, and it applies between them.
+
+**Never while a launch batch runs**, a user's or crash recovery's relaunch
+(:meth:`Resizing.holding_for_launch`). A launch *holds* resizing: the tiles are placed as they
+are with resizing off, so the view's floor is the launch-size grid again and every game shows
+whole, and nothing is asked. A launch first lets any apply under way end
 (:meth:`Resizing.settle_for_launch`), since an apply writes its size into the game's shared
 ``preferences.xml``, which a launch reads. Once the last hold ends, the tiles are placed by rung
-again and the latest targets are asked for.
+again and the latest targets are asked for. Login and character select are a launch's, or a
+relog's under its ``Owner.RECOVERY`` lease, which a resize waits out.
+
+**A restricted zone's stop unhooks first** (:meth:`Resizing.stop_now`): the resizes waiting
+end without delaying the unhook, an apply under way ends on its own, and nothing is given back.
 
 **Every game leaves at its own size.** One that is unhooked, detached or left as the app quits
 is given back its launch size first, within the resizer's short timeout. A client that is gone
@@ -32,14 +43,20 @@ a worker waiting on a lease is never woken once the client's slot is gone.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 
 from bartleby.runtime.arbiter import Arbiter
 from bartleby.runtime.clients.client_resizer import ClientResizer
 from bartleby.runtime.game.tile_layouts import ALL_EQUAL
 
 logger = logging.getLogger(__name__)
+
+#: The smallest size a game may shrink to during a run, one rung per aspect: 800x600 for 4:3,
+#: 854x480 for 16:9. The user's choice (Stage 6 of #301), lowered only to a rung shipped bots
+#: have been run at in game. A game launched below it keeps its launch size.
+RUN_FLOOR = ((800, 600), (854, 480))
 
 
 class Resizing:
@@ -65,8 +82,8 @@ class Resizing:
 
     @property
     def held(self) -> bool:
-        """Whether a run or a launch batch holds resizing now."""
-        return self._running or self._launches > 0
+        """Whether a launch batch holds resizing now."""
+        return self._launches > 0
 
     @property
     def by_rung(self) -> bool:
@@ -75,7 +92,8 @@ class Resizing:
 
     def _place(self) -> None:
         if self.by_rung:
-            self._view.set_layout(ALL_EQUAL, by_rung=True, grow=False)
+            floor = RUN_FLOOR if self._running else ()
+            self._view.set_layout(ALL_EQUAL, by_rung=True, grow=False, floor=floor)
         else:
             self._view.set_layout(None)
 
@@ -94,12 +112,12 @@ class Resizing:
             asyncio.ensure_future(self.give_back_all())
 
     def run_starting(self) -> None:
-        """A run is starting: nothing is asked until it ends. Its games are given back by :meth:`give_back_all`."""
+        """A run is starting: no game goes below the run floor until it ends. :meth:`fit_for_run` sizes them."""
         self._running = True
         self._place()
 
     def run_ended(self) -> None:
-        """The run is over: the latest targets are asked for, unless a launch still holds resizing."""
+        """The run is over: the floor is the smallest rung again, unless a launch holds resizing."""
         self._running = False
         self._place()
 
@@ -116,6 +134,24 @@ class Resizing:
     async def settle_for_launch(self) -> None:
         """Before a launch writes the game's settings: any waiting resize ends, and one applying finishes."""
         await self.resizer.stop_all()
+
+    @contextlib.asynccontextmanager
+    async def holding_for_launch(self) -> AsyncIterator[None]:
+        """A launch batch of the app's own, as crash recovery's relaunch is: held from the settle to its end."""
+        self.launch_started()
+        try:
+            await self.settle_for_launch()
+            yield
+        finally:
+            self.launch_ended()
+
+    def stop_now(self) -> asyncio.Future:
+        """End every waiting resize, at the caller's next wait; an apply under way ends on its own.
+
+        For the restricted-zone stop, which unhooks first: started here, it never delays the
+        unhook, and the caller need not wait on it.
+        """
+        return asyncio.ensure_future(self.resizer.stop_all())
 
     # -- the crossings --------------------------------------------------------------------------
 
@@ -150,6 +186,25 @@ class Resizing:
     async def give_back_all(self) -> None:
         """Every hooked game back at its launch size, all at once, within the resizer's short timeout."""
         await asyncio.gather(*(self.resizer.give_back(client) for client in self._clients()))
+
+    async def fit_for_run(self) -> None:
+        """At run start, every hooked game at its run target, all at once, within the resizer's short timeout.
+
+        The view's target for each game as the tiles stand, never below the run floor, so a
+        game shrunk while editing goes straight to it rather than to its launch size and back.
+        With resizing off or held, every game is given back its launch size, as Stage 3's run did.
+        """
+        if not self.by_rung:
+            await self.give_back_all()
+            return
+        targets = self._view.game_targets()
+        await asyncio.gather(*(self._fit(client, targets.get(client.window_handle)) for client in self._clients()))
+
+    async def _fit(self, client, target: tuple[int, int] | None) -> None:
+        if target is None:
+            await self.resizer.give_back(client)
+        else:
+            await self.resizer.resize_now(client, target)
 
     async def forget(self, client) -> None:
         """*client* is gone: a client hooked again under its handle starts afresh."""
