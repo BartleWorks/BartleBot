@@ -26,6 +26,10 @@ Sections, in order:
   sent under none, by what and who sent them. Epic #301's bar is a run with none: Stage 4
   leased fights, the idle-popup flee, the dialogue watcher and the relog, and Stage 5 the
   nodes' own click steps. A relaunch's drive presses with none by decision.
+- **Resizes**: every game resized during the run, its apply's time, and any key or click sent
+  to the same player while its apply ran. Each apply holds its client's ``Owner.DISPLAY``
+  lease, so a run with leased presses shows none; a click the game missed is matched against
+  this list (Stage 6 of #301).
 - **UI-tree walks**, **stalls** and **background reads**: the costs that land on the
   event loop itself.
 """
@@ -353,6 +357,31 @@ def leases(trace: Trace) -> list[str]:
     return lines
 
 
+def resizes(trace: Trace) -> list[str]:
+    """Every apply, by player, and any input sent to that player while it ran."""
+    applies = trace.named("resize.apply")
+    if not applies:
+        return ["No resizes in this trace."]
+    total = sum(s.dur for s in applies)
+    lines = [f"{len(applies)} applies, {_ms(total)} in all, the longest {_ms(max(s.dur for s in applies))}"]
+    for span in applies:
+        size = span.attrs.get("size")
+        to = f"{size[0]}x{size[1]}" if size else "?"
+        lines.append(f"  +{span.t:8.2f}  {_player(span.slot)}  to {to}  {_ms(span.dur)}")
+    inputs = [e for e in trace.events if e["kind"] in INPUT_KINDS]
+    inside = [
+        (span, e) for span in applies for e in inputs if e.get("slot") == span.slot and span.t <= e["t"] <= span.end
+    ]
+    if not inside:
+        lines.append("No input was sent to a game while it resized.")
+        return lines
+    lines.append(f"{len(inside)} inputs sent to a game while it resized:")
+    for span, event in inside:
+        held = event.get("owner") or "no lease"
+        lines.append(f"  +{event['t']:8.2f}  {_player(span.slot)}  {_describe_input(event)}  {_who(event)}  ({held})")
+    return lines
+
+
 def walks(trace: Trace) -> list[str]:
     by_where: dict[tuple, list[dict]] = defaultdict(list)
     for event in trace.events:
@@ -418,6 +447,7 @@ def report(trace: Trace, slow_rounds: int = 3) -> str:
         (f"The {slow_rounds} slowest rounds", slowest_rounds(trace, slow_rounds)),
         ("Moves", moves(trace)),
         ("Leases", leases(trace)),
+        ("Resizes", resizes(trace)),
         ("UI-tree walks", walks(trace)),
         ("Stalls", stalls(trace)),
         ("Background reads", background(trace)),
