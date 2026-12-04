@@ -31,6 +31,21 @@ async def test_a_held_loop_dumps_the_stack_that_held_it(tmp_path, caplog):
     assert str(tracer.path) in record.getMessage()
 
 
+async def test_a_long_freeze_is_dumped_once(tmp_path):
+    tracer = StallTracer(tmp_path, interval=0.02, dump_after=0.1)
+    tracer.start()
+    try:
+        await asyncio.sleep(0.05)
+        _hold_the_loop(0.6)
+        await asyncio.sleep(0.1)
+    finally:
+        tracer.stop()
+
+    text = tracer.path.read_text(encoding="utf-8")
+    assert text.count("Stacks taken") == 1, "a freeze many times dump_after long still writes one dump"
+    assert text.count("--- The event loop was held for") == 1
+
+
 async def test_a_loop_never_held_leaves_no_file(tmp_path, caplog):
     tracer = StallTracer(tmp_path, interval=0.02, dump_after=2.0)
     with caplog.at_level(logging.WARNING, logger="bartlebot.gui.debug.stall_trace"):
