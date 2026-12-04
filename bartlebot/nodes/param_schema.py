@@ -247,6 +247,12 @@ class NodeSpec:
     A bot holding such a node cannot be ``Player Realms: Separate``. See
     :mod:`bartlebot.options.player_realms` for the three places that is enforced.
     """
+    solo: bool = False
+    """Whether this node plays for one player only, as a minigame that more players make harder does.
+
+    Run refuses a bot holding one with more than one client (``controller/run.py``'s
+    ``_check_solo``), and the node fails if it is reached with more all the same.
+    """
 
 
 #: Safety Delay, for any node that waits on the game server. One spec for every node that

@@ -47,6 +47,12 @@ from collections.abc import Awaitable, Callable
 logger = logging.getLogger(__name__)
 
 
+def solo_nodes(states, specs=None) -> list[str]:
+    """The labels of every state in *states* whose node plays for one player only (``NodeSpec.solo``)."""
+    registry = NODE_SPECS if specs is None else specs
+    return [s.label or s.id for s in states if (spec := registry.get(s.node_type)) is not None and spec.solo]
+
+
 def start_run_trace(slot_of) -> Path | None:
     """Begin the run's trace, in developer mode only, under ``logs/trace/``. Returns its file.
 
@@ -133,6 +139,8 @@ class Run:
             return
         walking_maps.WARMER.prefer(walking_maps.bot_zones(self._documents.loaded_config.states))
         if not self._check_player_realms():
+            return
+        if not self._check_solo():
             return
         if not self._check_variables():
             return
@@ -305,6 +313,28 @@ class Run:
             return True
         logger.warning("Refusing to run: %s is Separate in a bot with a merging node", player_realms.OPTION)
         QMessageBox.critical(self._window, player_realms.OPTION, reason)
+        return False
+
+    def _check_solo(self) -> bool:
+        """Refuse to run a bot holding a solo node with more than one client. Returns whether to proceed.
+
+        It tells rather than asks, as the checks before it do: a solo node fails the moment it
+        is reached with more players (``NodeSpec.solo``), so the run could never finish.
+        """
+        if self._documents.loaded_config is None:
+            return True
+        players = len(self._client_manager.clients)
+        found = solo_nodes(self._documents.loaded_config.states)
+        if players <= 1 or not found:
+            return True
+        logger.warning("Refusing to run: %d solo node(s) and %d players", len(found), players)
+        names = ", ".join(repr(label) for label in found)
+        QMessageBox.critical(
+            self._window,
+            "One player only",
+            f"This bot can't be run with {players} players: {names} plays for one player only.\n\n"
+            "Unhook the other games, and run it again.",
+        )
         return False
 
     def _check_variables(self) -> bool:

@@ -38,7 +38,7 @@ from bartlebot.nodes.reference import (
     stale_pages,
     write_pages,
 )
-from bartlebot.nodes.registry import NODE_CATEGORIES, NODE_SPECS, node_display_name
+from bartlebot.nodes.registry import NODE_CATEGORIES, NODE_SPECS, UNLISTED_NODES, node_display_name
 from bartlebot.options.bot_options import APP_SETTING_KEYS
 from bartlebot.paths import project_root
 
@@ -151,8 +151,15 @@ def test_each_category_has_a_page_and_every_node_appears_once_under_its_display_
         for t in node_types:
             assert entries[node_anchor(t)] == [(name, node_display_name(t))]
 
-    assert len(NODE_SPECS) == 31
-    assert sorted(entries) == sorted(node_anchor(t) for t in NODE_SPECS)
+    listed = [t for t in NODE_SPECS if t not in UNLISTED_NODES]
+    assert len(listed) == 31
+    assert sorted(entries) == sorted(node_anchor(t) for t in listed)
+
+
+def test_an_unlisted_node_is_registered_but_on_no_page(pages):
+    assert UNLISTED_NODES and UNLISTED_NODES <= set(NODE_SPECS)
+    for node_type in UNLISTED_NODES:
+        assert not any(node_anchor(node_type) in text for text in pages.values())
 
 
 def test_a_nodes_anchor_is_its_type_and_stays_when_its_display_name_changes(monkeypatch):

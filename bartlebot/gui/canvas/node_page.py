@@ -398,9 +398,9 @@ class NodePage(ThemedMixin, QWidget):
         self._node_id_lbl.setText(state.id)
         self._node_label_edit.setText(state.label or "")
         self._node_label_edit.setPlaceholderText(node_display_name(state.node_type))
-        idx = self._node_type_combo.findData(state.node_type, Qt.ItemDataRole.UserRole)
-        if idx >= 0:
-            self._node_type_combo.setCurrentIndex(idx)
+        # An unlisted node (registry.UNLISTED_NODES) has no entry, and shows a blank type rather
+        # than the last node's.
+        self._node_type_combo.setCurrentIndex(self._node_type_combo.findData(state.node_type, Qt.ItemDataRole.UserRole))
         schema = NODE_PARAM_SCHEMAS.get(state.node_type, [])
         self._param_form.load_schema(
             schema,

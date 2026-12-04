@@ -47,3 +47,13 @@ def test_an_incoming_edge_with_a_condition_is_not_shown_as_always(qapp):
     assert _chips(page, "conn_return_chip") == ["SUCCESS", "SUCCESS"]
     (condition,) = page.findChildren(QLabel, "conn_condition_chip")
     assert (condition.full_text(), condition.toolTip()) == ("Next Search Point == 2", "Next Search Point == 2")
+
+
+def test_an_unlisted_node_shows_a_blank_type_not_the_last_nodes(qapp):
+    page = NodePage()
+    page.show_state(STATE.model_copy(), [STATE], [], "a", "a")
+    game = StateModel(id="g", node_type="play_bloop_minigame", params={"zone": "Z/One"})
+    page.show_state(game, [STATE, game], [], "a", "a")
+
+    assert page._node_type_combo.currentIndex() == -1
+    assert page.state is game and game.node_type == "play_bloop_minigame"
