@@ -36,7 +36,9 @@ would leave the dungeon or enter another, and Quit raises its own question about
 confirmed after the click. A dialog that will not close fails the node, naming it. A disconnect modal is left
 alone and the player is handed to crash recovery. The crowns shop is closed with ESC before any dialog: it is no
 dialog, but it takes every click the same way (#280). It is watched for again on logging back in, since the first
-login of the day opens it a moment after the world loads, but there one that stays open is only logged.
+login of the day opens it a moment after the world loads, but there one that stays open is only logged. An NPC's
+dialogue is pressed through as well, before the spellbook and again while Quit waits: the dialogue watcher skips a
+player that is relogging, and a fight's end can open dialogue that takes Quit's clicks.
 
 **Where the character comes back.** Not where it logged out. Quitting from inside a dungeon
 or a house puts the character back where it stood before entering. Put this node somewhere
@@ -70,6 +72,7 @@ from bartleby.runtime.paths import (
     SPELLBOOK_PREFERENCES_TAB_PATH,
 )
 from bartleby.runtime.timing import (
+    DIALOG_TIMEOUT,
     LOADING_SCREEN_TIMEOUT,
     POLL_INTERVAL,
     RELOG_CHAR_SELECT_TIMEOUT,
@@ -157,7 +160,7 @@ NODE_SPEC = NodeSpec(
         + (
             "A dialog left open on a player, such as the prompt for leaving a dungeon, is closed first "
             "with Cancel or OK, so nothing it asks for happens. So is the Crowns Shop, before logging out "
-            "and again after logging back in."
+            "and again after logging back in. An NPC's dialogue is read through, declining any side quest."
         )
         + "\n\n"
         + (
@@ -182,9 +185,11 @@ async def _clear_modals(machine, client) -> bool:
 
     The crowns shop goes first. It is not a dialog, but it takes every click the same way,
     and one a misclick opened while the group formed kept a run's spellbook shut until the
-    bot stopped (#280).
+    bot stopped (#280). An NPC's dialogue is pressed through next (_press_through_dialogue).
     """
     if not await _close_crowns_shop(machine, client, "over the menu"):
+        return False
+    if not await _press_through_dialogue(machine, client):
         return False
     result = await node_helpers.clear_modals(client, TRIGGER_TIMEOUT, POLL_INTERVAL)
     if result.dismissed:
@@ -207,6 +212,28 @@ async def _close_crowns_shop(machine, client, where: str, appear_timeout: float 
     elif shop.was_open:
         machine.log(f"relog: the crowns shop {where} would not close", logging.WARNING)
     return shop.closed
+
+
+async def _press_through_dialogue(machine, client) -> bool:
+    """Press through an NPC's dialogue on *client*, as the dialogue watcher would, declining a side quest.
+
+    The watcher skips a client while it relogs (log_out_and_in), and dialogue takes the
+    menu's clicks: Quit clicked under it does nothing. A fight's end can open some, and a
+    relog that waited out the fight then clicked Quit under it until the player closed it.
+    False when dialogue was still up after DIALOG_TIMEOUT.
+    """
+    if not await node_helpers.advance_dialog_once(client):
+        return True
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + DIALOG_TIMEOUT
+    pages = 1
+    while await node_helpers.advance_dialog_once(client):
+        pages += 1
+        if loop.time() >= deadline:
+            machine.log(f"relog: dialogue was still up after {pages} page(s)", logging.WARNING)
+            return False
+    machine.log(f"relog: pressed through {pages} page(s) of dialogue over the menu")
+    return True
 
 
 def _named(keys) -> str:
@@ -457,6 +484,7 @@ async def _log_out_and_in(machine, client, *, in_battle: bool, pacing: RelogPaci
     last_sent = loop.time()
     quits = 1
     reached = False
+    dialogue_seen = False
     while True:
         if await _reached_char_select():
             reached = True
@@ -467,6 +495,13 @@ async def _log_out_and_in(machine, client, *, in_battle: bool, pacing: RelogPaci
         if answered:
             # The click a dialog just took is the game moving on: the next Quit waits a full interval.
             last_sent = now
+        elif await node_helpers.advance_dialog_once(client):
+            # Dialogue that came up after the menu opened, as a fight's end can open it, took
+            # the Quit click. Pressed through, and Quit clicked again a full interval after.
+            if not dialogue_seen:
+                machine.log("relog: dialogue came up over the menu — pressing through it")
+                dialogue_seen = True
+            last_sent = loop.time()
         elif now - last_sent >= interval and await _quit_unanswered(client):
             machine.log("relog: Quit showed nothing — clicking it again", logging.DEBUG)
             await node_helpers.click_by_path(client, SETTINGS_QUIT_BUTTON_PATH)

@@ -21,9 +21,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from bartleby.runtime.arbiter import Owner, Preempted, held_here
 from bartleby.runtime.paths import (
+    ADVANCE_DIALOG_PATH,
     BACKPACK_CLOSE_BUTTON_PATH,
     CROWNS_SHOP_WINDOW_PATH,
     DECK_CONFIGURATION_PATH,
+    DECLINE_QUEST_PATH,
     MESSAGE_BOX_CAPTION_PATH,
     MESSAGE_BOX_CENTER,
     MESSAGE_BOX_RIGHT,
@@ -69,6 +71,12 @@ class FakeGame:
     ``shop_login_lag`` reads after the world does, as the first login of the day's can. Like
     a dialog it swallows every click; ESC closes it unless ``shop_stubborn``.
 
+    ``dialogue`` is that many pages of an NPC's dialogue up over the world before the node
+    began, and ``dialogue_on_settings`` that many that open with the settings page, as a
+    fight's end can open them a moment after the menu does. SPACEBAR advances a page (recorded
+    in ``clicks`` as ``["SPACEBAR"]``), unless ``dialogue_stuck``, and Quit clicked under
+    dialogue does nothing.
+
     ``dropped`` is a path and how many of its clicks are lost first, as one sent while the
     spellbook is still opening can be. ``quit_lag`` is how long a Quit that landed takes to
     leave the settings page, and ``quit_always_visible`` a Quit button that goes on reading
@@ -100,8 +108,14 @@ class FakeGame:
         dropped: tuple[list[str], float] | None = None,
         quit_lag: float = 0.0,
         quit_always_visible: bool = False,
+        dialogue: int = 0,
+        dialogue_on_settings: int = 0,
+        dialogue_stuck: bool = False,
         screen: str = "world",
     ):
+        self.dialogue = dialogue
+        self.dialogue_on_settings = dialogue_on_settings
+        self.dialogue_stuck = dialogue_stuck
         self.dropped = {tuple(dropped[0]): dropped[1]} if dropped else {}
         self.quit_lag = quit_lag
         self.quit_always_visible = quit_always_visible
@@ -138,6 +152,10 @@ class FakeGame:
 
     # --- what the node reads -------------------------------------------------
     def is_visible(self, path: list[str]) -> bool:
+        if path == ADVANCE_DIALOG_PATH:
+            return self.dialogue > 0
+        if path == DECLINE_QUEST_PATH:
+            return False
         if path == CROWNS_SHOP_WINDOW_PATH:
             if self._shop_due is not None:
                 if self._shop_due <= 0:
@@ -202,11 +220,12 @@ class FakeGame:
             self.screen = "world"
         elif path == SPELLBOOK_PREFERENCES_TAB_PATH and self.screen == "spellbook":
             self.screen = "settings"
+            self.dialogue, self.dialogue_on_settings = self.dialogue + self.dialogue_on_settings, 0
         elif path == BACKPACK_CLOSE_BUTTON_PATH:
             # Reopening is what clears the Realms tab, exactly as it does in the game.
             self.opens_on_realms = False
             self.screen = "world"
-        elif path == SETTINGS_QUIT_BUTTON_PATH and self.screen == "settings":
+        elif path == SETTINGS_QUIT_BUTTON_PATH and self.screen == "settings" and not self.dialogue:
             if self.quit_lag:
                 asyncio.get_running_loop().call_later(self.quit_lag, self._quit_lands)
             else:
@@ -236,7 +255,11 @@ class FakeGame:
             self.screen = "world"
 
     def send_key(self, key) -> None:
-        """A key sent to the client itself: ESC closes the crowns shop."""
+        """A key sent to the client itself: ESC closes the crowns shop, SPACEBAR advances dialogue."""
+        if key is Keycode.SPACEBAR and self.dialogue:
+            self.clicks.append(["SPACEBAR"])
+            if not self.dialogue_stuck:
+                self.dialogue -= 1
         if key is Keycode.ESC and self.shop_open:
             self.shop_escapes += 1
             self.shop_open = self.shop_stubborn
@@ -322,6 +345,8 @@ def games(monkeypatch):
     # screen is caught by its own clock with room to spare.
     monkeypatch.setattr(relog_node, "LOADING_SCREEN_TIMEOUT", 0.15)
     monkeypatch.setattr(relog_node, "RELOG_SHOP_APPEAR_TIMEOUT", 0.05)
+    monkeypatch.setattr(relog_node, "DIALOG_TIMEOUT", 0.1)
+    set_helper(monkeypatch, "DIALOG_PAGE_SETTLE", 0.0)
 
     def _make(*game_kwargs) -> tuple[list, list[FakeGame]]:
         clients, made = [], []
@@ -550,6 +575,37 @@ class TestDialogOverTheScreen:
         )
         assert await relog_node.run(machine, clients, {}) == "SUCCESS"
         assert blocked.screen == clear.screen == "world"
+
+
+class TestNpcDialogue:
+    """The dialogue watcher skips a relogging player, and Quit clicked under dialogue did nothing
+    until the player closed it by hand: dialogue a fight's end opened after the relog began."""
+
+    async def test_dialogue_over_the_world_is_read_through_before_the_spellbook(self, machine, games):
+        clients, (game,) = games({"dialogue": 3})
+        assert await relog_node.run(machine, clients, {}) == "SUCCESS"
+        assert game.clicks[:4] == [["SPACEBAR"]] * 3 + [SPELLBOOK_BUTTON_PATH]
+        assert any("3 page(s) of dialogue" in msg for msg, _ in machine.logs)
+
+    async def test_dialogue_that_comes_up_over_the_menu_is_read_through_and_quit_clicked_again(self, machine, games):
+        clients, (game,) = games({"dialogue_on_settings": 2})
+        assert await relog_node.run(machine, clients, {}) == "SUCCESS"
+        quit_at = game.clicks.index(SETTINGS_QUIT_BUTTON_PATH)
+        assert game.clicks[quit_at + 1 : quit_at + 3] == [["SPACEBAR"]] * 2
+        assert game.clicks[quit_at + 3] == SETTINGS_QUIT_BUTTON_PATH
+        assert any("dialogue came up over the menu" in msg for msg, _ in machine.logs)
+
+    async def test_the_esc_route_reads_dialogue_through_first_too(self, machine, games):
+        clients, (game,) = games({"dialogue": 1})
+        assert await relog_node.log_out_and_in(machine, clients[0], in_battle=True) == relog_node.BACK
+        assert game.clicks[0] == ["SPACEBAR"]
+
+    async def test_dialogue_that_never_ends_fails_and_the_player_stays_in_the_world(self, machine, games):
+        clients, (game,) = games({"dialogue": 1, "dialogue_stuck": True})
+        assert await relog_node.run(machine, clients, {}) == "FAILURE"
+        assert SPELLBOOK_BUTTON_PATH not in game.clicks
+        assert any("dialogue was still up" in msg for msg, _ in machine.logs)
+        assert machine.abandoned == []
 
 
 class TestCrownsShop:
