@@ -20,6 +20,7 @@ from bartlebot.nodes.minigames.bloop_game import (
 from bartlebot.nodes.minigames.bloop_planner import (
     DEPOSIT_MARGIN,
     LEAVE_GRACE,
+    POLL_SECONDS,
     SAME_MOVE_MARGIN,
     Collect,
     Deposit,
@@ -356,6 +357,22 @@ def test_with_tokens_queued_a_ready_token_fills_a_position_that_cannot_be_answer
     assert isinstance(action, Collect)
     assert action.move is S
     assert "filler" in action.why
+
+
+def test_a_token_past_its_estimate_is_waited_for_while_its_maker_is_away():
+    # Ione's Counter, estimated ready, was still being made: the player collected from an empty
+    # generator until the node gave up (Monster Chasm, 2026-12-04).
+    memory = busy(Professor.IGNUS, ready_in=100.0, memory=tarrak_away())
+    memory = busy(Professor.IONE, move=C, ready_in=-1.0, memory=memory)
+    s = snap(away=frozenset(Professor))
+    action = ask(s, memory)
+    assert action == Wait(GENERATOR_PLACES[C], NOW + POLL_SECONDS, "waiting for Ione's Counter")
+
+
+def test_a_token_is_collected_once_it_shows_whatever_the_estimate_said():
+    memory = busy(Professor.IONE, move=C, ready_in=-1.0, memory=tarrak_away())
+    s = snap(now=NOW + 2, away=frozenset({Professor.TARRAK}), coins=frozenset({C}))
+    assert ask(s, memory) == Collect(C, "Counter is ready for Sinek's next token")
 
 
 # --- the memory -----------------------------------------------------------------------------

@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass
 
 from bartleby.runtime.game.key_bindings import GameAction
+from bartleby.runtime.press_leases import press_lease
 from wizwalker import XYZ, Keycode
 
 from bartlebot.nodes import node_helpers, walking
@@ -30,6 +31,8 @@ from bartlebot.nodes.minigames.bloop_game import Move, Place, Professor
 from bartlebot.nodes.minigames.bloop_planner import Action, Collect, Deposit, Memory, Request, Snapshot, Wait
 from bartlebot.nodes.param_schema import SAFETY_DELAY_OPTION, NodeSpec, ParamField, ReturnSpec
 
+logger = logging.getLogger(__name__)
+
 #: How long the game may take to start once the node runs: the Anti-Bloop Device holds the wizard
 #: about 19 s, and the ActionGoo appear about 26 s after it is used.
 START_TIMEOUT = 30.0
@@ -37,8 +40,21 @@ START_TIMEOUT = 30.0
 TIME_LIMIT = 900.0
 #: After the ActionGoo leave, how long to wait for the boss chest before calling the game lost.
 LOSS_SETTLE = 5.0
-#: How long the interact prompt may take to show once a walk ends at a place.
+#: How long the interact prompt may take to show once a walk ends at a place, and how many times
+#: to try for it, stepping out to the place's reset point and back between tries.
 PROMPT_WAIT = 2.0
+PROMPT_TRIES = 3
+#: How long a professor's line may take to show once he is asked, and to be pressed through.
+LINE_WAIT = 1.5
+#: How long past the moment an ask may go to wait for it at the professor: for the Ultimate, for a
+#: token to land on a generator, which a professor brings back 10.1 to 15.5 s after being asked.
+ASK_GRACE = 6.0
+#: How many times to open a professor's menu for an entry that isn't in view, stepping out of his
+#: reach and back between tries.
+MENU_TRIES = 3
+#: The entries a professor's menu shows without scrolling. A fourth is below the list, and a click
+#: aimed at it lands on whatever is there (the spellbook's button, the third game played).
+MENU_ROWS = 3
 #: How long a professor's menu may take to open after X, and to close after a click.
 MENU_WAIT = 4.0
 #: How long a pickup or deposit may take to show in the world.
@@ -219,27 +235,51 @@ class RoundClock:
     game runs. Before any has left, a game seen starting began :data:`FIRST_ROUND_LEAD` before the
     ActionGoo appeared; one already running when the node began is taken to be ending a round now,
     which can only make the planner hurry.
+
+    A round end is seen only at the next read, and a walk reads nothing, so it can be seen seconds
+    late: taken as the time it was seen, the ends of one game drifted by up to 6 s, gaps of 17.6 s
+    then 7.6 s where every round is 12.2 s, and every deadline the planner set moved late with them
+    (Monster Chasm, 2026-12-04). So an end is put where the rounds' length says it fell, kept
+    between the read before, which had not seen it, and the read that did. An end put wrong is put
+    less wrong at every end after, since each is kept within the span its own reads allow.
     """
 
     def __init__(self, now: float, *, saw_start: bool) -> None:
         self.round_ended = now - FIRST_ROUND_LEAD if saw_start else now - bloop_game.ROUND_SECONDS
+        #: How many round ends have been seen.
+        self.ends = 0
         self._sinek: frozenset[int] | None = None
+        self._read_at = now
 
     def update(self, board: Board, now: float) -> bool:
         """Fold in *board*, read at *now*. Whether a round ended since the last."""
         ended = self._sinek is not None and bool(self._sinek - board.sinek_ids)
         if ended:
-            self.round_ended = now
+            rounds = max(1, round((now - self.round_ended) / bloop_game.ROUND_SECONDS))
+            due = self.round_ended + rounds * bloop_game.ROUND_SECONDS
+            self.round_ended = min(now, max(self._read_at, due))
+            self.ends += 1
         self._sinek = board.sinek_ids
+        self._read_at = now
         return ended
 
 
-def snapshot(board: Board, now: float, at: tuple[float, float], round_ended: float, *, cutscene: bool) -> Snapshot:
+def snapshot(
+    board: Board,
+    now: float,
+    at: tuple[float, float],
+    round_ended: float,
+    *,
+    cutscene: bool,
+    rising: tuple[Move, ...] = (),
+) -> Snapshot:
+    """What the planner sees. *rising* are tokens deposited and not yet in their slots, which
+    stand at the end of Bloop's queue: the planner counts them as in it."""
     return Snapshot(
         now=now,
         at=at,
         sinek=tuple(t.move for t in board.sinek),
-        bloop=tuple(t.move for t in board.bloop),
+        bloop=tuple(t.move for t in board.bloop) + rising,
         round_ended=round_ended,
         away=frozenset(Professor) - board.present,
         coins=board.coins,
@@ -260,35 +300,90 @@ class _Game:
         self.memory = Memory()
         self.board = Board()
         self.at: tuple[float, float] = (0.0, 0.0)
+        #: When the tokens on the generators last changed, and when the wizard last walked into
+        #: reach of where it stands: a professor's menu is what it was as his prompt came up.
+        self.coins_changed = 0.0
+        self.entered = 0.0
+        #: The round clock, once the game is seen running: every read inside a step feeds it too.
+        self.clock: RoundClock | None = None
+        #: Tokens deposited here and not yet seen in their slots, by global id (:meth:`queued`).
+        self.rising: dict[int, Move] = {}
 
     async def read(self) -> Board:
+        """Read the board, and fold it into what is known: the round clock, the coins, who left."""
+        previous = self.board
         self.board = await read_board(self.client, self.names)
+        now = time.monotonic()
+        if self.board.coins != previous.coins:
+            self.coins_changed = now
+        for professor in previous.present - self.board.present:
+            if (order := self.memory.orders.get(professor)) is not None and not order.left:
+                name = bloop_game.PROFESSOR_PLACES[professor].name
+                self.log(f"{name} left {now - order.asked_at:.1f}s after the ask", logging.DEBUG)
+        if self.clock is not None and self.clock.update(self.board, now):
+            self.log(
+                f"round ended: Sinek next {[t.move.value for t in self.board.sinek]}, "
+                f"Bloop {[t.move.value for t in self.board.bloop]}",
+                logging.DEBUG,
+            )
         pos = await self.client.body.position()
         self.at = (pos.x, pos.y)
         return self.board
+
+    def queued(self) -> tuple[Move, ...]:
+        """The tokens deposited here still rising into their slots, the last of Bloop's queue.
+
+        One is dropped once it reads in its slot, or out of the list.
+        """
+        in_slot = {t.gid for t in self.board.bloop}
+        self.rising = {
+            gid: move for gid, move in self.rising.items() if gid in self.board.bloop_ids and gid not in in_slot
+        }
+        return tuple(self.rising.values())
 
     def log(self, text: str, level: int = logging.INFO) -> None:
         self.machine.log(f"play_bloop_minigame: {text}", level)
 
     # --- moving ---
 
-    async def go(self, place: Place, point: tuple[float, float, float] | None = None) -> bool:
+    async def go(self, place: Place, point: tuple[float, float, float] | None = None, *, approach: bool = True) -> bool:
         """Walk to *place*'s interact point (or *point*), unless already there. False if the walk failed."""
         point = point or place.interact
         if math.dist(self.at, point[:2]) <= AT_PLACE:
             return True
-        walked = await walking.walk_clients(self.machine, [self.client], XYZ(*point), approach=True)
+        return await self.walk(place, point, approach=approach)
+
+    async def walk(self, place: Place, point: tuple[float, float, float], *, approach: bool) -> bool:
+        """Walk to *point*, near *place*, wherever the wizard stands. False, logged, if the walk failed."""
+        walked = await walking.walk_clients(self.machine, [self.client], XYZ(*point), approach=approach)
         if not walked[0].ok:
             self.log(f"FAILURE: could not walk to {place.name}", logging.WARNING)
             return False
+        pos = await self.client.body.position()
+        self.at = (pos.x, pos.y)
+        self.entered = time.monotonic()
         return True
 
-    async def prompt(self, place: Place) -> bool:
-        """Wait for the interact prompt at *place*. False, logged, if it never shows."""
-        if await node_helpers.poll_until(self.client.is_in_npc_range, PROMPT_WAIT, bloop_planner.POLL_SECONDS):
-            return True
+    async def prompt(self, place: Place, point: tuple[float, float, float] | None = None) -> bool | None:
+        """Wait for the interact prompt at *place*, as a step returns: None once it shows.
+
+        A generator's prompt shows only on walking into its reach, so one whose token arrived with
+        the wizard already in reach never shows where it stands. So a prompt that doesn't show
+        sends the wizard out to *place*'s reset point and back, :data:`PROMPT_TRIES` times in all,
+        as Interact's reset does.
+        """
+        for attempt in range(1, PROMPT_TRIES + 1):
+            if await node_helpers.poll_until(self.client.is_in_npc_range, PROMPT_WAIT, bloop_planner.POLL_SECONDS):
+                return None
+            if attempt == PROMPT_TRIES:
+                break
+            self.log(f"no interact prompt at {place.name}; out to its reset point and back", logging.DEBUG)
+            if not await self.walk(place, place.reset, approach=False):
+                return False
+            if not await self.walk(place, point or place.interact, approach=True):
+                return False
         self.log(f"no interact prompt at {place.name}", logging.WARNING)
-        return False
+        return True
 
     async def press_until(self, shown) -> bool:
         """Press X until *shown()* reads True, again while the prompt still shows."""
@@ -308,23 +403,32 @@ class _Game:
         professor = action.professor
         place = bloop_game.PROFESSOR_PLACES[professor]
         point = self.board.tarrak if professor is Professor.TARRAK and self.board.tarrak else None
-        if not await self.go(place, point):
+        # The Ultimate's entry shows only in a menu whose prompt came up while a token waited, so
+        # Tarrak is waited for out of his reach, and walked up to once one does.
+        early = action.move is Move.ULTIMATE and not self.board.coins
+        if not await self.go(place, place.reset if early else point, approach=not early):
             return False
-        now = time.monotonic()
-        if now < action.not_before:
-            # Early: stand here, and ask again once the planner says it is time.
-            await asyncio.sleep(min(action.not_before - now, bloop_planner.POLL_SECONDS))
+        if not await self.await_turn(action):
             return None
-        if not await self.prompt(place):
-            return True
-        if not await self.open_menu(place):
-            return True
+        if early and not await self.walk(place, point or place.interact, approach=True):
+            return False
+        if self.coins_changed > self.entered and not await self.reenter(place, point):
+            return False
+        if (went := await self.prompt(place, point)) is not None:
+            return went
         text = bloop_game.MENU_TEXT[action.move]
-        entry, count = await node_helpers.resolve_path_match(self.client, bloop_game.MENU_OPTION_PATH, match_text=text)
-        if entry is None:
-            self.log(f"{place.name}'s menu has no {text!r} among its {count} entries", logging.WARNING)
+        for attempt in range(1, MENU_TRIES + 1):
+            if not await self.open_menu(place):
+                return True
+            entry, rows = await self.menu_entry(text)
+            if entry is not None:
+                break
+            self.log(f"{place.name}'s menu shows no {text!r} in view (it lists {rows}, try {attempt})", logging.WARNING)
             await self.close_menu()
-            return True
+            if attempt == MENU_TRIES:
+                return True
+            if not await self.reenter(place, point):
+                return False
         if not await node_helpers.click_window(self.client, entry):
             self.log(f"{text!r} on {place.name}'s menu could not be clicked", logging.WARNING)
             await self.close_menu()
@@ -332,16 +436,112 @@ class _Game:
         self.memory.requested(professor, action.move, time.monotonic())
         if not await node_helpers.poll_until(self.menu_closed, MENU_WAIT, bloop_planner.POLL_SECONDS):
             await self.close_menu()
+        await self.close_line(place)
         return None
+
+    async def close_line(self, place: Place) -> None:
+        """Press through the line a professor says once asked, before walking on.
+
+        Left to the dialogue watcher, it was pressed about 0.6 s after the click, pausing the walk
+        already under way (26 of 26 asks, 2026-12-04); and a professor who leaves only once his
+        line is closed would make every token that much later. A professor with nothing to say
+        costs :data:`LINE_WAIT`.
+        """
+        if not await node_helpers.poll_until(self.client.is_in_dialog, LINE_WAIT, bloop_planner.POLL_SECONDS):
+            self.log(f"{place.name} said nothing once asked", logging.DEBUG)
+            return
+        give_up = time.monotonic() + LINE_WAIT
+        while await node_helpers.advance_dialog_once(self.client) and time.monotonic() < give_up:
+            pass
+
+    async def await_turn(self, action: Request) -> bool:
+        """Stand at the professor until *action* may be asked. False if the moment never came.
+
+        The planner chose this ask knowing the moment it may go, so it is carried through, as the
+        simulator plays it, rather than weighed again every pass: once the token Tarrak waits for
+        lands, the next pass would collect it first, and he would never be asked (the first game
+        played, 2026-12-04). The Ultimate's entry shows only while a token waits on a generator, so
+        Tarrak is asked once one does. Given up, for the next pass to decide again, if the game stops
+        or :data:`ASK_GRACE` passes the moment with nothing waiting.
+        """
+        give_up = max(action.not_before, time.monotonic()) + ASK_GRACE
+        while True:
+            board = await self.read()
+            if board.won or not board.running:
+                return False
+            now = time.monotonic()
+            if now >= action.not_before and (action.move is not Move.ULTIMATE or board.coins):
+                return True
+            if now >= give_up:
+                self.log(
+                    f"gave up waiting to ask {bloop_game.PROFESSOR_PLACES[action.professor].name} for {action.move.value}",
+                    logging.DEBUG,
+                )
+                return False
+            await asyncio.sleep(bloop_planner.POLL_SECONDS)
+
+    async def menu_entry(self, text: str) -> tuple[object | None, list[str]]:
+        """The open menu's entry reading *text*, if it is in view, and what each visible entry reads.
+
+        In view is among the first :data:`MENU_ROWS` named entries: the list shows that many
+        without scrolling. The Ultimate, last of four, is in view only once a token on a generator
+        has taken its move's entry away, in a menu whose prompt came up after it landed
+        (:meth:`reenter`). A hidden entry stays in the menu's tree, so visibility is read for each.
+        The menu also holds option buttons that read visible but name no move; they are not rows
+        of the list, so they never push an entry out of view, and what they read is listed in
+        quotes for the log.
+        """
+        found = None
+        rows: list[str] = []
+        named = 0
+        for window in await node_helpers.find_windows_by_path(self.client.root_window, bloop_game.MENU_OPTION_PATH):
+            if not await window.is_visible():
+                continue
+            label = None
+            for candidate in bloop_game.MENU_TEXT.values():
+                if await node_helpers.window_text_matches(window, candidate):
+                    label = candidate
+                    break
+            if label is None:
+                rows.append(f"?{await _window_text(window)!r}")
+                continue
+            if label == text and named < MENU_ROWS and not await window.is_control_grayed():
+                found = window
+            named += 1
+            rows.append(label)
+        return found, rows
+
+    async def reenter(self, place: Place, point: tuple[float, float, float] | None) -> bool:
+        """Step out of *place*'s reach, to its reset point, and back, for a prompt that comes up anew.
+
+        A professor's menu lists what it would have as his prompt came up: a wizard who stays in
+        reach while a token lands sees the menu of before, which hides the Ultimate (the user's
+        finding, 2026-12-04, after the third game played). False if a walk failed.
+        """
+        self.log(f"out of {place.name}'s reach and back, for a menu of now", logging.DEBUG)
+        return await self.walk(place, place.reset, approach=False) and await self.walk(
+            place, point or place.interact, approach=True
+        )
 
     async def menu_open(self) -> bool:
         return await node_helpers.is_visible_by_path(self.client, bloop_game.MENU_PATH)
+
+    async def close_spellbook(self) -> None:
+        """Close the spellbook if it is open: its settings over the board block every prompt.
+
+        A stray Escape opens it, and so does a click that misses the menu. Clicked shut by its
+        close button, the one way that cannot open it again.
+        """
+        if await node_helpers.is_spellbook_open(self.client):
+            self.log("the spellbook is open over the board; closing it", logging.WARNING)
+            await node_helpers.close_spellbook(self.client)
 
     async def menu_closed(self) -> bool:
         return not await self.menu_open()
 
     async def open_menu(self, place: Place) -> bool:
         """Press X until the professor's menu shows, clicking through any dialogue before it."""
+        await self.close_spellbook()
 
         async def shown() -> bool:
             if await self.menu_open():
@@ -362,24 +562,45 @@ class _Game:
         return opened
 
     async def close_menu(self) -> None:
-        """Close a professor's menu with Escape, pressed only while it shows."""
-        if await self.menu_open():
-            await node_helpers.press_key_until_gone(self.client, Keycode.ESC, self.menu_open, timeout=MENU_WAIT)
+        """Close a professor's menu with one Escape, sent only while it shows.
+
+        One keydown and one keyup, never more: an Escape with nothing open opens the spellbook's
+        settings over the board, which blocks every prompt after it. ``send_key`` holds a key by
+        repeating its keydown every 0.05 s, so even a 0.1 s press is two Escapes, and the second
+        opened the settings each time (Monster Chasm, 2026-12-04). ``send_hotkey`` with no
+        modifiers sends the one pair. The menu can also read open a moment after it has closed,
+        so it is waited for, never pressed again; :meth:`close_spellbook` is the net under both.
+        """
+        if not await self.menu_open():
+            return
+        async with press_lease(self.client):
+            await self.client.send_hotkey([], Keycode.ESC)
+        if not await node_helpers.poll_until(self.menu_closed, MENU_WAIT, bloop_planner.POLL_SECONDS):
+            self.log(f"a professor's menu still reads open {MENU_WAIT}s after Escape", logging.WARNING)
 
     async def collect(self, action: Collect) -> bool | None:
         place = bloop_game.GENERATOR_PLACES[action.move]
         if not await self.go(place):
             return False
-        if not await self.prompt(place):
-            return True
+        if (went := await self.prompt(place)) is not None:
+            return went
         if action.move is Move.ULTIMATE:
             # The Ultimate has no coin to watch leave: its prompt going is the pickup.
             async def taken() -> bool:
                 return not await self.client.is_in_npc_range()
         else:
+            # One read of the entity list can miss an entity freed or moved while it is read, and a
+            # pickup once counted on a single missing read took nothing (the third game played,
+            # 2026-12-04). So the token must be seen here first, and missed twice in a row after.
+            if not await self.coin_seen(action.move):
+                self.log(f"no {action.move.value} token on {place.name}", logging.WARNING)
+                return True
+            misses = 0
 
             async def taken() -> bool:
-                return action.move not in (await read_board(self.client, self.names)).coins
+                nonlocal misses
+                misses = misses + 1 if not await self.coin_seen(action.move) else 0
+                return misses >= 2
 
         if not await self.press_until(taken):
             self.log(f"the {action.move.value} token was not taken at {place.name}", logging.WARNING)
@@ -387,17 +608,27 @@ class _Game:
         self.memory.collected(action.move)
         return None
 
+    async def coin_seen(self, move: Move) -> bool:
+        """Whether *move*'s token reads on its generator now."""
+        return move in (await self.read()).coins
+
     async def deposit(self, action: Deposit) -> bool | None:
         place = bloop_game.TRANSMITTER
         if not await self.go(place):
             return False
-        if not await self.prompt(place):
-            return True
+        if (went := await self.prompt(place)) is not None:
+            if went:
+                # The transmitter showed no prompt to empty hands in the third game played, which
+                # looped here on a pickup that took nothing: none after every try is taken to mean
+                # nothing is in hand, whatever was thought collected.
+                self.log(f"no {action.move.value} token in hand after all; planning without it", logging.WARNING)
+                self.memory.deposited()
+            return went
         before = self.board.bloop_ids
         new: set[int] = set()
 
         async def landed() -> bool:
-            board = await read_board(self.client, self.names)
+            board = await self.read()
             new.update(board.bloop_ids - before)
             return bool(new)
 
@@ -405,19 +636,21 @@ class _Game:
             self.log(f"the {action.move.value} token did not reach Bloop's timeline", logging.WARNING)
             return True
         self.memory.deposited()
-
-        # A new token rises into its slot from under the map; until it is there the planner would
-        # count the position as open, and fetch for it again.
-        async def in_slot() -> bool:
-            board = await read_board(self.client, self.names)
-            return bool(new & {t.gid for t in board.bloop}) or not (new & board.bloop_ids)
-
-        await node_helpers.poll_until(in_slot, TAKE_WAIT, bloop_planner.POLL_SECONDS)
+        # The new token rises into its slot from under the map, which took a median 1.9 s a deposit
+        # standing here (43 s of a 298 s game, 2026-12-04). The planner counts it in Bloop's queue
+        # from now (queued), so the player goes on at once rather than fetch for its position again.
+        self.rising.update(dict.fromkeys(new, action.move))
         return None
 
     async def wait(self, action: Wait) -> bool | None:
-        if action.place is not None and not await self.go(action.place):
-            return False
+        """Wait at a professor where it is asked, and anywhere else at the reset point, out of reach:
+        a generator's prompt shows only on walking in, so a token waited for in reach shows none."""
+        place = action.place
+        if place is not None:
+            at_professor = place in bloop_game.PROFESSOR_PLACES.values()
+            point = place.interact if at_professor else place.reset
+            if not await self.go(place, point, approach=at_professor):
+                return False
         await asyncio.sleep(bloop_planner.POLL_SECONDS)
         return None
 
@@ -431,6 +664,15 @@ class _Game:
                 return await self.deposit(action)
             case Wait():
                 return await self.wait(action)
+
+
+async def _window_text(window) -> str:
+    """What one window reads, for the log; '' when it has no text the game lets us read."""
+    try:
+        return node_helpers.strip_html(await window.maybe_text() or "")
+    except Exception:
+        logger.debug("Could not read a menu entry's text", exc_info=True)
+        return ""
 
 
 def _describe(action: Action) -> str:
@@ -481,7 +723,7 @@ async def run(machine, clients: list, params: dict) -> str:
         game.log(f"FAILURE: the minigame did not start within {start_timeout:.0f}s", logging.WARNING)
         return "FAILURE"
     started = time.monotonic()
-    clock = RoundClock(started, saw_start=saw_start)
+    game.clock = RoundClock(started, saw_start=saw_start)
     game.log("the minigame is running" + ("" if saw_start else ", and was before the node began"))
 
     ended_at: float | None = None
@@ -504,18 +746,13 @@ async def run(machine, clients: list, params: dict) -> str:
         if now - started > time_limit:
             game.log(f"FAILURE: the game ran past Time Limit ({time_limit:.0f}s)", logging.WARNING)
             return "FAILURE"
-        if clock.update(board, now):
-            game.log(
-                f"round ended: Sinek next {[t.move.value for t in board.sinek]}, Bloop {[t.move.value for t in board.bloop]}",
-                logging.DEBUG,
-            )
-
+        await game.close_spellbook()
         cutscene = await client.is_in_dialog()
         if cutscene:
             # The Ultimate's cutscene, or Tarrak's word that the Ultimate is ready, which must be
             # closed before the player can move. A page pressed in the cutscene skips nothing it needs.
             await node_helpers.advance_dialog_once(client)
-        snap = snapshot(board, now, game.at, clock.round_ended, cutscene=cutscene)
+        snap = snapshot(board, now, game.at, game.clock.round_ended, cutscene=cutscene, rising=game.queued())
         game.memory.observe(snap)
         action = bloop_planner.decide(snap, game.memory)
 
@@ -532,3 +769,6 @@ async def run(machine, clients: list, params: dict) -> str:
             return "FAILURE"
         if went:
             last = None  # say the step again when it is retried
+            # A step mended by the next pass is retried after a look at the board, never at once: six
+            # instant retries once spent MAX_STEP_FAILURES in 30 ms on a token a second away.
+            await asyncio.sleep(bloop_planner.POLL_SECONDS)

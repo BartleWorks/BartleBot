@@ -106,6 +106,17 @@ class Order:
     #: Seen away since asked: a professor back after that has made it.
     left: bool = False
 
+    def due(self, now: float) -> float:
+        """When its token may be collected: never before the next look at the board.
+
+        :attr:`ready_at` is an estimate, timed from the ask, and the professor leaves a little
+        after he is asked, so it runs early. A token is ready only once it shows on its generator,
+        which drops the order (:meth:`Memory.observe`), so until then it is always still to come.
+        Trusting the estimate sent the player to collect a token Ione was still making, and the
+        empty generator failed the step until the node gave up (Monster Chasm, 2026-12-04).
+        """
+        return max(self.ready_at, now + POLL_SECONDS)
+
 
 @dataclass
 class Memory:
@@ -301,7 +312,7 @@ class _Planner:
                 plan[0].ready_at,
                 f"waiting for {maker}'s {plan[0].move.value}",
             )
-        returns = [o.ready_at for o in self.memory.orders.values()]
+        returns = [o.due(self.snap.now) for o in self.memory.orders.values()]
         until = min([self.round_end(1), *returns])
         return Wait(TRANSMITTER, until, "every professor is busy")
 
@@ -314,7 +325,7 @@ class _Planner:
             supplies.append(_Supply(Move.ULTIMATE, now))
         for professor, order in self.memory.orders.items():
             if order.move is not None:
-                supplies.append(_Supply(order.move, order.ready_at, professor))
+                supplies.append(_Supply(order.move, order.due(now), professor))
         return supplies
 
     def _ultimate_fits(self, i: int):
@@ -436,7 +447,7 @@ class _Planner:
             end = GENERATOR_PLACES[needs[askable[0]]]
         else:
             end = TRANSMITTER
-        made = [o.ready_at for o in self.memory.orders.values() if o.move not in (None, Move.ULTIMATE)]
+        made = [o.due(snap.now) for o in self.memory.orders.values() if o.move not in (None, Move.ULTIMATE)]
         #: When a token first waits on a generator, letting Tarrak be asked.
         first_coin = snap.now if snap.coins else min(made, default=math.inf)
 

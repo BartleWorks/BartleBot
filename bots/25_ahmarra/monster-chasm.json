@@ -125,7 +125,7 @@
       "node_type": "teleport_to_marked_location",
       "label": "Recall to the entrance",
       "position": {
-        "x": 11440.0,
+        "x": 11880.0,
         "y": 0.0
       },
       "params": {
@@ -449,7 +449,7 @@
       "node_type": "play_bloop_minigame",
       "label": "Play Bloop vs. Sinek",
       "position": {
-        "x": 10560.0,
+        "x": 11000.0,
         "y": 0.0
       },
       "params": {
@@ -463,12 +463,29 @@
       "node_type": "wait_for_dialogue",
       "label": "Wait for Dialogue",
       "position": {
-        "x": 11000.0,
+        "x": 11440.0,
         "y": 0.0
       },
       "params": {
         "timeout": 60.0,
         "animation_delay": 0.0
+      }
+    },
+    {
+      "id": "state_31",
+      "node_type": "walk_to_xyz",
+      "label": "Walk to XYZ",
+      "position": {
+        "x": 10560.0,
+        "y": 0.0
+      },
+      "params": {
+        "zone": "Ahmarra/Interiors/AH_Z10I08_MonsterChasm",
+        "xyz": {
+          "x": 379.46,
+          "y": 3314.88,
+          "z": 1836.02
+        }
       }
     }
   ],
@@ -517,26 +534,6 @@
       "trigger": "advance",
       "source": "state_14",
       "dest": "state_15",
-      "when": "SUCCESS",
-      "flags": [],
-      "flag_op": "AND",
-      "flag_groups": [],
-      "flag_groups_op": "OR"
-    },
-    {
-      "trigger": "advance",
-      "source": "state_15",
-      "dest": "state_16",
-      "when": "SUCCESS",
-      "flags": [],
-      "flag_op": "AND",
-      "flag_groups": [],
-      "flag_groups_op": "OR"
-    },
-    {
-      "trigger": "advance",
-      "source": "state_16",
-      "dest": "state_29",
       "when": "SUCCESS",
       "flags": [],
       "flag_op": "AND",
@@ -782,6 +779,36 @@
       "flag_op": "AND",
       "flag_groups": [],
       "flag_groups_op": "OR"
+    },
+    {
+      "trigger": "advance",
+      "source": "state_16",
+      "dest": "state_31",
+      "when": "SUCCESS",
+      "flags": [],
+      "flag_op": "AND",
+      "flag_groups": [],
+      "flag_groups_op": "OR"
+    },
+    {
+      "trigger": "advance",
+      "source": "state_31",
+      "dest": "state_29",
+      "when": "SUCCESS",
+      "flags": [],
+      "flag_op": "AND",
+      "flag_groups": [],
+      "flag_groups_op": "OR"
+    },
+    {
+      "trigger": "advance",
+      "source": "state_15",
+      "dest": "state_16",
+      "when": "SUCCESS",
+      "flags": [],
+      "flag_op": "AND",
+      "flag_groups": [],
+      "flag_groups_op": "OR"
     }
   ],
   "regions": [
@@ -820,6 +847,72 @@
           "y": 0.00021952501634925348
         }
       }
+    },
+    {
+      "id": "28e07465",
+      "label": "Sinek Spawn",
+      "members": [
+        "state_5",
+        "state_6",
+        "state_3",
+        "state_4",
+        "state_7"
+      ],
+      "color": 1,
+      "collapsed": true
+    },
+    {
+      "id": "f636823a",
+      "label": "Nahn Sapwe",
+      "members": [
+        "state_10",
+        "state_11",
+        "state_8",
+        "state_9"
+      ],
+      "color": 1,
+      "collapsed": true
+    },
+    {
+      "id": "59b12998",
+      "label": "Sinek",
+      "members": [
+        "state_13",
+        "state_29",
+        "state_14",
+        "state_31",
+        "state_16",
+        "state_15",
+        "state_30",
+        "state_12"
+      ],
+      "color": 1,
+      "collapsed": true
+    },
+    {
+      "id": "7352c345",
+      "label": "Prepare and Recover",
+      "members": [
+        "t_10",
+        "t_8",
+        "t_6",
+        "t_sync_players_1_state_1",
+        "t_sync_players_1_state_2",
+        "t_9"
+      ],
+      "color": 1,
+      "collapsed": true
+    },
+    {
+      "id": "ee929bb8",
+      "label": "Utility",
+      "members": [
+        "t_1",
+        "t_5",
+        "t_2"
+      ],
+      "color": 1,
+      "collapsed": true
     }
   ],
   "template": {
@@ -827,6 +920,9 @@
     "version": 2
   },
   "history": [
+    "2a9818d7c37ff1e358b5c19b23b414a631fb88cdff4c0c97a3bc1f0acad51fd9",
+    "1ae03ab503a2cb7cf755963a0f5b71bcdcda84d81bd026d9a496890612bd0564",
+    "35bb4861f80602c9f01f4c083c9a92f23bed2cf6329e2e39b58f63f5d8e60f4a",
     "aa775453092209c13aa4b4d09725966628b357d98ac84cf28c88cb9648c61191",
     "364f23a3a62fb318c3f421b11f8715e28ace7e93a4f3c1a04b2146b8cbd925c2",
     "545f4c233ab08ca99ef1c3b41c975e4e8d1c74a33dd43944136d45f5e908efe0"
