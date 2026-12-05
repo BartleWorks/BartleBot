@@ -56,6 +56,7 @@ class _Controller:
         self._check_walking_maps = lambda: True
         self._check_hops = lambda: True
         self._check_player_realms = lambda: True
+        self._check_solo = lambda: True
         self._check_variables = lambda: True
         self._confirm_combat = lambda: True
         self._confirm_recovery_gaps = lambda: True

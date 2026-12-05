@@ -8,7 +8,7 @@ import tomllib
 
 import pytest
 
-from bartlebot.nodes.registry import NODE_SPECS
+from bartlebot.nodes.registry import NODE_SPECS, UNLISTED_NODES
 from bartlebot.packaging.help_topics import (
     GUIDE_HOME,
     HELP_TOPICS,
@@ -49,7 +49,7 @@ def test_the_help_menus_pages_exist():
     _resolves(TROUBLESHOOTING)
 
 
-@pytest.mark.parametrize("node_type", sorted(NODE_SPECS))
+@pytest.mark.parametrize("node_type", sorted(set(NODE_SPECS) - UNLISTED_NODES))
 def test_every_nodes_help_is_its_reference_entry(node_type):
     _resolves(node_target(node_type))
     assert node_help_url(node_type) == page_url(node_target(node_type))

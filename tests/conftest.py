@@ -49,6 +49,7 @@ _FAKED_METHODS = frozenset(
         "is_in_npc_range",
         "is_in_dialog",
         "send_key",
+        "send_hotkey",
         "find_closest_mob",
         "find_closest_by_vague_name",
         "find_closest_by_predicate",
@@ -121,6 +122,7 @@ class FakeClient:
         self.is_in_dialog = AsyncMock(return_value=False)
         # The inputs are guarded: a node test fails on one sent under no lease (tests/press_guard.py).
         self.send_key = guarded(self, "send_key")
+        self.send_hotkey = guarded(self, "send_hotkey")
         # No game behind it to read key bindings from: the shipped defaults, so X is Interact.
         game_keys.use_map(self, KeyMap.defaults())
         self.find_closest_mob = AsyncMock(return_value=None)

@@ -26,6 +26,8 @@ from bartlebot.nodes.interaction.interact_menu import NODE_SPEC as _interact_men
 from bartlebot.nodes.interaction.interact_menu import run as interact_menu_run
 from bartlebot.nodes.interaction.wait_for_dialogue import NODE_SPEC as _wait_for_dialogue_spec
 from bartlebot.nodes.interaction.wait_for_dialogue import run as wait_for_dialogue_run
+from bartlebot.nodes.minigames.play_bloop_minigame import NODE_SPEC as _play_bloop_minigame_spec
+from bartlebot.nodes.minigames.play_bloop_minigame import run as play_bloop_minigame_run
 from bartlebot.nodes.param_schema import NodeSpec, ParamField
 from bartlebot.nodes.teleportation.mark_location import NODE_SPEC as _mark_location_spec
 from bartlebot.nodes.teleportation.mark_location import run as mark_location_run
@@ -94,6 +96,7 @@ NODE_REGISTRY: dict = {
     "relog": relog_run,
     "set_variables": set_variables_run,
     "branch": branch_run,
+    "play_bloop_minigame": play_bloop_minigame_run,
 }
 
 NODE_SPECS: dict[str, NodeSpec] = {
@@ -128,6 +131,7 @@ NODE_SPECS: dict[str, NodeSpec] = {
     "relog": _relog_spec,
     "set_variables": _set_variables_spec,
     "branch": _branch_spec,
+    "play_bloop_minigame": _play_bloop_minigame_spec,
 }
 
 # Convenience alias — param schemas derived from NODE_SPECS so there is one source of truth
@@ -218,6 +222,11 @@ NODE_CATEGORIES: list[tuple[str, list[str]]] = [
         ],
     ),
 ]
+
+#: Nodes a bot can run that no category lists, so neither the node browser nor the site's
+#: Reference shows them: Play Bloop Minigame, while the Monster Chasm bot it was made for is
+#: not released.
+UNLISTED_NODES: frozenset[str] = frozenset({"play_bloop_minigame"})
 
 NODE_TYPE_TO_CATEGORY: dict[str, str] = {
     node_type: category for category, node_types in NODE_CATEGORIES for node_type in node_types

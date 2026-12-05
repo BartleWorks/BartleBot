@@ -1,6 +1,6 @@
 """The press guard: a node test fails if its node sends a key or click under no lease (Stage 5 of #301).
 
-``FakeClient``'s inputs (``send_key``, ``mouse_handler.click_window`` and ``click``,
+``FakeClient``'s inputs (``send_key``, ``send_hotkey``, ``mouse_handler.click_window`` and ``click``,
 ``use_potion``) are :class:`GuardedInput` mocks. While :func:`guarding` is on, each call notes
 whether the code making it held a lease on its client (core's ``held_here``), and the ones made
 under none are what it yields. ``tests/nodes/conftest.py`` turns it on for every node test, with

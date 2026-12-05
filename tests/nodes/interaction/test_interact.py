@@ -805,6 +805,9 @@ async def test_sequential_a_dropped_press_is_pressed_again(_fast_polls):
     assert _presses(client) == 2
 
 
+# A known flake (#368): fails under -n auto load, and passes alone.
+# See tests/CLAUDE.md, "Known flakes are marked".
+@pytest.mark.flaky(reruns=2)
 async def test_sequential_a_press_that_never_takes_fails_that_client(_fast_polls):
     client = FakeClient()
     npc = _Npc(client, pages=0, stays=True)
