@@ -63,9 +63,9 @@ site = [
 # exact commit. bartleby-core/docs/UPSTREAM.md has both bump workflows and tagging rules.
 # HTTPS URLs so CI can fetch them without SSH credentials.
 [tool.uv.sources]
-bartleby-core = { git = "https://github.com/BartleWorks/bartleby-core.git", tag = "v0.19.10" }
+bartleby-core = { git = "https://github.com/BartleWorks/bartleby-core.git", tag = "v0.19.11" }
 wizwalker = { git = "https://github.com/BartleWorks/wizwalker.git", rev = "19df4521a32927f29d3aa245310c35b627d983c8" }
-wizsprinter = { git = "https://github.com/BartleWorks/wizsprinter.git", rev = "8019831aad1723cc1bd7dc118c79424ce1ba4f85" }
+wizsprinter = { git = "https://github.com/BartleWorks/wizsprinter.git", rev = "1c4bc69cc93fca48ea67c8f4fe875035c1f98360" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

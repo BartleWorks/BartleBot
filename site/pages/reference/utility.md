@@ -129,7 +129,7 @@ The group is lost on logout, and re-formed afterward when Automatically group pl
 
 Nobody logs out during a fight, and the group re-forms only after any fight the players log back into.
 
-A dialog left open on a player, such as the prompt for leaving a dungeon, is closed first with Cancel or OK, so nothing it asks for happens. So is the Crowns Shop, before logging out and again after logging back in.
+A dialog left open on a player, such as the prompt for leaving a dungeon, is closed first with Cancel or OK, so nothing it asks for happens. So is the Crowns Shop, before logging out and again after logging back in. An NPC's dialogue is read through, declining any side quest.
 
 A player that can't log back in is closed and relaunched as after a crash, and the bot continues from its recovery state. If that player has no account or saved password, the bot stops.
 
